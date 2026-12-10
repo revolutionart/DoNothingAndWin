@@ -132,7 +132,7 @@ impl Workspace {
                 dialog::info(ui, &self.theme, &source.name, &source.path);
                 ui.add_enabled_ui(!busy && !done, |ui| {
                     ui.label("Backup location");
-                    dialog::folder(ui, &mut self.backup.location);
+                    dialog::folder(ui, &self.theme, &mut self.backup.location);
                 });
                 if !self.backup.location.is_empty() {
                     dialog::info(

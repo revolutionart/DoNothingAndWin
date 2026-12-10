@@ -3,21 +3,61 @@ use super::*;
 // All action buttons share these metrics in both egui layouts and painted cards.
 pub(super) const HORIZONTAL_PADDING: f32 = 14.;
 
+/// Every button has three looks: its default fill, a lighter hover fill and a darker
+/// pressed fill. Text and icons keep their default color in all three.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum ButtonState {
+    Default,
+    Hover,
+    Pressed,
+}
+pub(super) fn state(response: &Response) -> ButtonState {
+    if !response.enabled() {
+        ButtonState::Default
+    } else if response.is_pointer_button_down_on() {
+        ButtonState::Pressed
+    } else if response.hovered() {
+        ButtonState::Hover
+    } else {
+        ButtonState::Default
+    }
+}
+impl ButtonState {
+    pub(super) fn fill(self, base: [u8; 3]) -> [u8; 3] {
+        self.fill_with(base, hover_fill(base))
+    }
+    /// For colors with their own hover color in the theme.
+    pub(super) fn fill_with(self, base: [u8; 3], hover: [u8; 3]) -> [u8; 3] {
+        match self {
+            Self::Default => base,
+            Self::Hover => hover,
+            Self::Pressed => pressed_fill(base),
+        }
+    }
+    /// For buttons that show no fill until hovered, such as icons and sidebar entries.
+    pub(super) fn ghost(self, surface: [u8; 3]) -> Color32 {
+        match self {
+            Self::Default => Color32::TRANSPARENT,
+            _ => color(self.fill(surface)),
+        }
+    }
+}
+/// Keyboard focus is an outline, so it cannot be mistaken for a hovered or pressed button.
+fn focus_ring(ui: &Ui, response: &Response) {
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            response.rect.expand(1.),
+            BUTTON_RADIUS,
+            Stroke::new(1.5, ui.visuals().selection.bg_fill),
+            StrokeKind::Outside,
+        );
+    }
+}
+
 /// Shared update-action palette for Library and engine cards.
-pub(super) fn update_colors(theme: &Theme, hovered: bool) -> ([u8; 3], [u8; 3]) {
-    let contrast = if theme.dark {
-        Color32::WHITE
-    } else {
-        Color32::BLACK
-    };
-    let fill = if hovered {
-        color(theme.warning).lerp_to_gamma(contrast, 0.15)
-    } else {
-        color(theme.warning)
-    };
-    let [r, g, b, _] = fill.to_array();
+pub(super) fn update_colors(theme: &Theme, state: ButtonState) -> ([u8; 3], [u8; 3]) {
     (
-        [r, g, b],
+        state.fill(theme.warning),
         if theme.dark {
             [0, 0, 0]
         } else {
@@ -103,7 +143,9 @@ impl Widget for AppCheckbox<'_> {
                 color(if highlighted || response.has_focus() {
                     self.theme.accent
                 } else {
-                    self.theme.border
+                    self.theme
+                        .dialog_colors()
+                        .map_or(self.theme.border, |d| d.muted)
                 })
             };
             ui.painter().rect(
@@ -145,6 +187,116 @@ impl Widget for AppCheckbox<'_> {
     }
 }
 
+/// A tab or filter: an outlined pill, solid accent when selected. `width` is a minimum.
+pub(super) fn tab(
+    ui: &mut Ui,
+    theme: &Theme,
+    selected: bool,
+    label: impl Into<String>,
+    width: f32,
+) -> Response {
+    let label = label.into();
+    let font = FontId::proportional(COMPACT_BUTTON_FONT_SIZE);
+    let text = ui
+        .painter()
+        .layout_no_wrap(label.clone(), font, Color32::PLACEHOLDER);
+    let text = centered_galley(ui, text);
+    let (rect, response) = ui.allocate_exact_size(
+        vec2(
+            (text.size().x + 2. * HORIZONTAL_PADDING).max(width),
+            COMPACT_BUTTON_HEIGHT,
+        ),
+        Sense::click(),
+    );
+    let state = state(&response);
+    let (fill, outline) = if selected {
+        let fill = state.fill_with(theme.accent, theme.accent_hover);
+        (color(fill), fill)
+    } else {
+        field::pill_colors(theme, state)
+    };
+    ui.painter().rect(
+        rect,
+        rect.height() / 2.,
+        fill,
+        Stroke::new(
+            1.,
+            color(if response.has_focus() {
+                theme.accent_hover
+            } else {
+                outline
+            }),
+        ),
+        StrokeKind::Inside,
+    );
+    ui.painter().galley(
+        rect.center() - text.size() / 2.,
+        text,
+        color(if selected {
+            theme.on_accent
+        } else {
+            theme.text
+        }),
+    );
+    response.widget_info(|| {
+        WidgetInfo::selected(
+            WidgetType::SelectableLabel,
+            ui.is_enabled(),
+            selected,
+            &label,
+        )
+    });
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// One choice of a few that are all in view. Use a dropdown for longer lists.
+pub(super) fn tab_value<T: PartialEq>(
+    ui: &mut Ui,
+    theme: &Theme,
+    current: &mut T,
+    value: T,
+    label: &str,
+) {
+    if tab(ui, theme, *current == value, label, 0.).clicked() {
+        *current = value;
+    }
+}
+
+pub(super) const SWITCH_SIZE: Vec2 = vec2(40., 20.);
+/// Paint an on/off switch. The caller owns the interaction, since a whole card may toggle it.
+pub(super) fn paint_switch(
+    ui: &Ui,
+    theme: &Theme,
+    rect: Rect,
+    on: bool,
+    enabled: bool,
+    hovered: bool,
+) {
+    let track = color(if on && hovered {
+        theme.accent_hover
+    } else if on {
+        theme.accent
+    } else if theme.dialog_colors().is_some() {
+        theme.button
+    } else {
+        theme.subtle
+    });
+    let opacity = if enabled { 1. } else { 0.5 };
+    let radius = rect.height() / 2.;
+    ui.painter()
+        .rect_filled(rect, radius, track.gamma_multiply(opacity));
+    let x = if on {
+        rect.right() - radius
+    } else {
+        rect.left() + radius
+    };
+    ui.painter().circle_filled(
+        pos2(x, rect.center().y),
+        radius - 2.,
+        Color32::WHITE.gamma_multiply(opacity),
+    );
+}
+
 pub(super) fn compact_style(ui: &mut Ui) {
     ui.spacing_mut().button_padding = vec2(HORIZONTAL_PADDING, 5.);
     ui.spacing_mut().interact_size.y = COMPACT_BUTTON_HEIGHT;
@@ -157,12 +309,16 @@ pub(super) fn centered_galley(
     ui: &Ui,
     mut galley: std::sync::Arc<egui::Galley>,
 ) -> std::sync::Arc<egui::Galley> {
-    if galley.rows.len() == 1 && galley.mesh_bounds.is_positive() {
+    if galley.rows.len() == 1 && !galley.job.sections.is_empty() {
         let font = galley.job.sections[0].format.font_id.clone();
         let reference = ui
             .painter()
             .layout_no_wrap("H".into(), font, Color32::WHITE);
-        let baseline_delta = galley.rows[0].glyphs[0].pos.y - reference.rows[0].glyphs[0].pos.y;
+        // Empty text still needs the offset, since it places the cursor of a text field.
+        let baseline_delta = galley.rows[0]
+            .glyphs
+            .first()
+            .map_or(0., |glyph| glyph.pos.y - reference.rows[0].glyphs[0].pos.y);
         // Keep glyph vertices on their rasterized pixel grid. An even-pixel
         // layout height also keeps centered origins on that grid instead of
         // letting half-pixel ties move a label down on some toolbar rows.
@@ -175,6 +331,21 @@ pub(super) fn centered_galley(
         galley.rect.max.y = galley.rect.min.y + cap_height;
     }
     galley
+}
+/// A row in a menu or dropdown list. A selected row keeps its accent fill through hover and press.
+pub(super) fn selectable(ui: &mut Ui, selected: bool, text: impl Into<WidgetText>) -> Response {
+    let fill = ui.visuals().selection.bg_fill;
+    if selected {
+        let [r, g, b, _] = fill.to_array();
+        let state = ui
+            .ctx()
+            .read_response(ui.next_auto_id())
+            .map_or(ButtonState::Default, |response| state(&response));
+        ui.visuals_mut().selection.bg_fill = color(state.fill([r, g, b]));
+    }
+    let response = ui.selectable_label(selected, text.into());
+    ui.visuals_mut().selection.bg_fill = fill;
+    response
 }
 pub(super) fn selectable_value<T: PartialEq>(
     ui: &mut Ui,
@@ -191,7 +362,7 @@ pub(super) fn selectable_value<T: PartialEq>(
             TextStyle::Button,
         ),
     );
-    let mut response = ui.selectable_label(*current == selected, text);
+    let mut response = selectable(ui, *current == selected, text);
     if response.clicked() && *current != selected {
         *current = selected;
         response.mark_changed();
@@ -201,20 +372,10 @@ pub(super) fn selectable_value<T: PartialEq>(
 pub(super) struct SecondaryButton {
     label: WidgetText,
     width: f32,
-    stroke: Option<Stroke>,
-    radius: CornerRadius,
 }
 impl SecondaryButton {
     pub(super) fn min_size(mut self, size: Vec2) -> Self {
         self.width = size.x;
-        self
-    }
-    pub(super) fn stroke(mut self, stroke: Stroke) -> Self {
-        self.stroke = Some(stroke);
-        self
-    }
-    pub(super) fn corner_radius(mut self, radius: impl Into<CornerRadius>) -> Self {
-        self.radius = radius.into();
         self
     }
 }
@@ -222,6 +383,10 @@ impl Widget for SecondaryButton {
     fn ui(self, ui: &mut Ui) -> Response {
         ui.scope(|ui| {
             compact_style(ui);
+            // Menu rows have no resting fill and keep the regular weight.
+            if ui.visuals().widgets.inactive.weak_bg_fill != Color32::TRANSPARENT {
+                ui.style_mut().override_font_id = Some(primary_font(1.));
+            }
             let text = centered_galley(
                 ui,
                 self.label.into_galley(
@@ -231,13 +396,12 @@ impl Widget for SecondaryButton {
                     TextStyle::Button,
                 ),
             );
-            let mut button = Button::new(text)
+            let button = Button::new(text)
                 .min_size(vec2(self.width, COMPACT_BUTTON_HEIGHT))
-                .corner_radius(self.radius);
-            if let Some(stroke) = self.stroke {
-                button = button.stroke(stroke);
-            }
-            ui.add(button)
+                .corner_radius(BUTTON_RADIUS);
+            let response = ui.add(button);
+            focus_ring(ui, &response);
+            response
         })
         .inner
     }
@@ -246,8 +410,6 @@ pub(super) fn secondary_button(label: impl Into<WidgetText>) -> SecondaryButton 
     SecondaryButton {
         label: label.into(),
         width: 0.,
-        stroke: None,
-        radius: BUTTON_RADIUS.into(),
     }
 }
 /// Large navigation links share button typography, icon centering and theme states.
@@ -259,26 +421,11 @@ pub(super) fn link_card(
     label: &str,
 ) -> Response {
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    let hovered = response.hovered() || response.is_pointer_button_down_on();
-    let tint = if hovered {
-        SIDEBAR_ON_HIGHLIGHT
-    } else {
-        theme.text
-    };
+    let tint = theme.text;
     ui.painter().rect_filled(
         rect,
-        6.,
-        color(if hovered {
-            SIDEBAR_HIGHLIGHT
-        } else {
-            theme.card
-        }),
-    );
-    ui.painter().rect_stroke(
-        rect,
-        6.,
-        Stroke::new(1., color(theme.border)),
-        StrokeKind::Inside,
+        CARD_RADIUS,
+        color(state(&response).fill(theme.tile())),
     );
     let text = ui
         .painter()
@@ -314,17 +461,19 @@ pub(super) fn primary_font(scale: f32) -> FontId {
 pub(super) fn primary_fill(theme: &Theme, response: &Response) -> Color32 {
     color(if !response.enabled() {
         theme.button
-    } else if response.hovered() || response.is_pointer_button_down_on() {
-        theme.accent_hover
     } else {
-        theme.accent
+        state(response).fill_with(theme.accent, theme.accent_hover)
     })
 }
 
+/// A filled, borderless button: the primary action, a destructive action or Cancel.
 pub(super) struct PrimaryButton<'a> {
     label: String,
     theme: &'a Theme,
     width: f32,
+    fill: [u8; 3],
+    hover: [u8; 3],
+    text: [u8; 3],
 }
 impl PrimaryButton<'_> {
     pub(super) fn min_size(mut self, size: Vec2) -> Self {
@@ -343,19 +492,26 @@ impl Widget for PrimaryButton<'_> {
             let widgets = &mut ui.visuals_mut().widgets;
             for widget in [&mut widgets.inactive, &mut widgets.noninteractive] {
                 widget.bg_fill = color(if ui_is_enabled {
-                    self.theme.accent
+                    self.fill
                 } else {
                     self.theme.button
                 });
                 widget.weak_bg_fill = widget.bg_fill;
             }
-            for widget in [&mut widgets.hovered, &mut widgets.active] {
-                widget.bg_fill = color(self.theme.accent_hover);
+            for (widget, fill) in [
+                (&mut widgets.hovered, self.hover),
+                (&mut widgets.active, pressed_fill(self.fill)),
+            ] {
+                widget.bg_fill = color(fill);
                 widget.weak_bg_fill = widget.bg_fill;
             }
             let text: WidgetText = RichText::new(self.label)
                 .font(primary_font(1.))
-                .color(color(self.theme.on_accent))
+                .color(color(if ui_is_enabled {
+                    self.text
+                } else {
+                    self.theme.disabled_text()
+                }))
                 .into();
             let text = centered_galley(
                 ui,
@@ -366,12 +522,14 @@ impl Widget for PrimaryButton<'_> {
                     TextStyle::Button,
                 ),
             );
-            ui.add(
+            let response = ui.add(
                 Button::new(text)
                     .min_size(vec2(self.width, COMPACT_BUTTON_HEIGHT))
                     .corner_radius(BUTTON_RADIUS)
                     .stroke(Stroke::NONE),
-            )
+            );
+            focus_ring(ui, &response);
+            response
         })
         .inner
     }
@@ -381,62 +539,80 @@ pub(super) fn primary_button(label: impl Into<String>, theme: &Theme) -> Primary
         label: label.into(),
         theme,
         width: 0.,
+        fill: theme.accent,
+        hover: theme.accent_hover,
+        text: theme.on_accent,
+    }
+}
+/// Confirms an action that removes or replaces files.
+pub(super) fn danger_button(label: impl Into<String>, theme: &Theme) -> PrimaryButton<'_> {
+    PrimaryButton {
+        fill: theme.danger,
+        hover: theme.danger_hover,
+        text: [0, 0, 0],
+        ..primary_button(label, theme)
+    }
+}
+pub(super) fn cancel_button(theme: &Theme) -> PrimaryButton<'_> {
+    neutral_button("Cancel", theme)
+}
+/// Filled gray counterpart to the primary and danger buttons.
+pub(super) fn neutral_button(label: impl Into<String>, theme: &Theme) -> PrimaryButton<'_> {
+    let fill = theme.control();
+    PrimaryButton {
+        fill,
+        hover: hover_fill(fill),
+        text: theme.text,
+        ..primary_button(label, theme)
     }
 }
 
-pub(super) fn tab_button(
+/// Square card action: solid red for removal, gray otherwise.
+pub(super) fn icon_action(
     ui: &mut Ui,
     theme: &Theme,
-    selected: bool,
-    label: impl Into<String>,
-    width: f32,
+    rect: Rect,
+    icon: Icon,
+    danger: bool,
+    label: &str,
 ) -> Response {
-    let label = label.into();
-    let response = if selected {
-        ui.add(primary_button(&label, theme).min_size(vec2(width, COMPACT_BUTTON_HEIGHT)))
+    const ICON_SIZE: f32 = 18.;
+    let (button, tint) = if danger {
+        (danger_button("", theme), [0, 0, 0])
     } else {
-        ui.scope(|ui| {
-            ui.spacing_mut().button_padding = vec2(HORIZONTAL_PADDING, 5.);
-            ui.spacing_mut().interact_size.y = COMPACT_BUTTON_HEIGHT;
-            let text: WidgetText = RichText::new(&label)
-                .font(primary_font(1.))
-                .color(color(theme.text))
-                .into();
-            let text = centered_galley(
-                ui,
-                text.into_galley(
-                    ui,
-                    Some(TextWrapMode::Extend),
-                    f32::INFINITY,
-                    TextStyle::Button,
-                ),
-            );
-            ui.add(
-                Button::new(text)
-                    .fill(color(theme.background))
-                    .stroke(Stroke::NONE)
-                    .corner_radius(BUTTON_RADIUS)
-                    .min_size(vec2(width, COMPACT_BUTTON_HEIGHT)),
-            )
-        })
-        .inner
+        (neutral_button("", theme), theme.text)
     };
+    let response = ui
+        .scope(|ui| ui.put(rect, button))
+        .inner
+        .on_hover_cursor(CursorIcon::PointingHand);
     response.widget_info(|| {
-        WidgetInfo::selected(
-            WidgetType::SelectableLabel,
-            response.enabled(),
-            selected,
-            &label,
-        )
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, response.enabled(), label)
     });
-    response
+    Canvas {
+        origin: rect.min,
+        width: rect.width(),
+        height: rect.height(),
+        sx: 1.,
+        sy: 1.,
+        theme: theme.clone(),
+    }
+    .icon(
+        ui,
+        icon,
+        (rect.width() - ICON_SIZE) / 2.,
+        (rect.height() - ICON_SIZE) / 2.,
+        ICON_SIZE,
+        tint,
+    );
+    response.on_hover_text(label)
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
-    fn context() -> Context {
+    pub(in crate::ui) fn context() -> Context {
         let ctx = Context::default();
         let mut fonts = FontDefinitions::default();
         fonts.families.insert(
@@ -564,7 +740,7 @@ mod tests {
             let mut changed = false;
             let output = ctx.run(input, |ctx| {
                 CentralPanel::default().show(ctx, |ui| {
-                    style_menu(ui, &Theme::dark());
+                    menu::style(ui.style_mut(), &Theme::dark());
                     let response = selectable_value(ui, &mut value, 2, "Largest first");
                     rect = response.rect;
                     changed = response.changed();
@@ -602,7 +778,7 @@ mod tests {
                         ui.spacing_mut().button_padding = vec2(18., 12.);
                         ui.spacing_mut().interact_size.y = 48.;
                         ui.horizontal(|ui| {
-                            search_field(ui, &mut text, "Search cache…", 280., &theme, 1.);
+                            field::search(ui, &mut text, "Search cache…", 280., &theme);
                             dropdown = AppComboBox::new(&theme, "shared-metrics")
                                 .selected_text("Largest first")
                                 .show_ui(ui, |_| {})
@@ -837,6 +1013,231 @@ mod tests {
                 });
                 assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
                     Shape::Rect(r) if r.rect == rect && r.fill == expected)));
+            }
+        }
+    }
+
+    #[test]
+    fn every_shared_button_has_three_looks_and_one_text_color() {
+        for theme in [Theme::dark(), Theme::light(), Theme::dark().dialog_theme()] {
+            for kind in 0..8 {
+                let ctx = context();
+                let mut rect = Rect::NOTHING;
+                let mut looks = Vec::new();
+                for frame in 0..6 {
+                    let mut input = RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(500., 300.))),
+                        ..Default::default()
+                    };
+                    if frame >= 2 {
+                        input.events.push(Event::PointerMoved(rect.center()));
+                    }
+                    if frame == 4 {
+                        input.events.push(Event::PointerButton {
+                            pos: rect.center(),
+                            button: PointerButton::Primary,
+                            pressed: true,
+                            modifiers: Modifiers::NONE,
+                        });
+                    }
+                    let output = ctx.run(input, |ctx| {
+                        CentralPanel::default().show(ctx, |ui| {
+                            *ui.visuals_mut() = theme.visuals();
+                            rect = match kind {
+                                0 => ui.add(primary_button("Label", &theme)),
+                                1 => ui.add(danger_button("Label", &theme)),
+                                2 => ui.add(neutral_button("Label", &theme)),
+                                3 => ui.add(secondary_button("Label")),
+                                4 => tab(ui, &theme, false, "Label", 0.),
+                                5 => tab(ui, &theme, true, "Label", 0.),
+                                6 => {
+                                    menu::style(ui.style_mut(), &theme);
+                                    selectable(ui, false, "Label")
+                                }
+                                _ => {
+                                    menu::style(ui.style_mut(), &theme);
+                                    selectable(ui, true, "Label")
+                                }
+                            }
+                            .rect;
+                        });
+                    });
+                    if frame % 2 == 1 {
+                        let fill = output.shapes.iter().find_map(|shape| match &shape.shape {
+                            Shape::Rect(r) if r.rect == rect => Some(r.fill),
+                            _ => None,
+                        });
+                        let text = output.shapes.iter().find_map(|shape| match &shape.shape {
+                            Shape::Text(t) => Some(
+                                t.override_text_color
+                                    .or(Some(t.galley.job.sections[0].format.color)
+                                        .filter(|c| *c != Color32::PLACEHOLDER))
+                                    .unwrap_or(t.fallback_color),
+                            ),
+                            _ => None,
+                        });
+                        looks.push((fill.unwrap_or_default(), text.unwrap()));
+                    }
+                }
+                let [normal, hover, pressed] = looks[..] else {
+                    panic!("three looks")
+                };
+                assert!(
+                    normal.0 != hover.0 && hover.0 != pressed.0 && normal.0 != pressed.0,
+                    "button {kind}: {looks:?}"
+                );
+                assert!(normal.1 == hover.1 && hover.1 == pressed.1, "text {kind}");
+            }
+        }
+    }
+
+    #[test]
+    fn tabs_dropdowns_and_fields_are_outlined_pills() {
+        for theme in [Theme::dark(), Theme::light(), Theme::dark().dialog_theme()] {
+            let ctx = context();
+            let mut bounds = Vec::new();
+            let (mut name, mut filter, mut number) = (String::new(), String::new(), 5);
+            let output = ctx.run(RawInput::default(), |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    ui.label("Frame");
+                    let top = ui.cursor().top();
+                    tab(ui, &theme, false, "Assets", 0.);
+                    AppComboBox::new(&theme, "combo")
+                        .selected_text("All versions")
+                        .show_ui(ui, |_| {});
+                    ui.add(field::text(&theme, &mut name, 200.));
+                    field::search(ui, &mut filter, "Search", 200., &theme);
+                    field::number(ui, &theme, &mut number, 1..=10);
+                    bounds = vec![top, ui.cursor().top()];
+                });
+            });
+            let pills: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    Shape::Rect(r) if r.rect.top() >= bounds[0] && !r.stroke.is_empty() => Some(r),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(pills.len(), 5);
+            for pill in pills {
+                assert_eq!(pill.stroke.color, color(field::pill_outline(&theme)));
+                assert_eq!(pill.fill, Color32::TRANSPARENT);
+                assert!(f32::from(pill.corner_radius.nw) >= pill.rect.height() / 2. - 0.5);
+            }
+        }
+    }
+
+    #[test]
+    fn page_buttons_are_solid_gray_without_an_outline() {
+        for theme in [Theme::dark(), Theme::light()] {
+            let ctx = context();
+            let mut bounds = Vec::new();
+            let output = ctx.run(RawInput::default(), |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    *ui.visuals_mut() = theme.visuals();
+                    let canvas = Canvas {
+                        origin: Pos2::ZERO,
+                        width: 600.,
+                        height: 400.,
+                        sx: 1.,
+                        sy: 1.,
+                        theme: theme.clone(),
+                    };
+                    let slot = button_slot([200., 200., 32., 32.]);
+                    let icon = canvas.icon_button_response(ui, "icon", slot, Icon::Reset, false);
+                    bounds = vec![
+                        icon.rect,
+                        ui.add(secondary_button("Browse")).rect,
+                        vault_cache::dots(ui, &theme).rect,
+                    ];
+                });
+            });
+            for bound in bounds {
+                let paints: Vec<_> = output
+                    .shapes
+                    .iter()
+                    .filter_map(|shape| match &shape.shape {
+                        Shape::Rect(r) if r.rect.center().distance(bound.center()) < 0.6 => Some(r),
+                        _ => None,
+                    })
+                    .collect();
+                assert!(paints.iter().any(|r| r.fill == color(theme.control())));
+                assert!(paints.iter().all(|r| r.stroke.is_empty()));
+            }
+        }
+    }
+
+    #[test]
+    fn cards_have_no_border_and_brighten_on_hover() {
+        for theme in [Theme::dark(), Theme::light(), Theme::dark().dialog_theme()] {
+            for (hovered, update, outlines) in
+                [(false, false, 0), (true, false, 0), (false, true, 1)]
+            {
+                let rect = Rect::from_min_size(pos2(20., 20.), vec2(200., 100.));
+                let output = context().run(RawInput::default(), |ctx| {
+                    CentralPanel::default().show(ctx, |ui| {
+                        paint_card(ui, &theme, rect, CARD_RADIUS, hovered, update);
+                    });
+                });
+                let cards: Vec<_> = output
+                    .shapes
+                    .iter()
+                    .filter_map(|shape| match &shape.shape {
+                        Shape::Rect(r) if r.rect == rect => Some(r),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(cards[0].fill == color(theme.tile()), !hovered);
+                assert_eq!(
+                    cards.iter().filter(|r| !r.stroke.is_empty()).count(),
+                    outlines
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn danger_and_cancel_buttons_are_borderless_and_lighten_on_hover() {
+        let theme = Theme::dark().dialog_theme();
+        for (danger, fill, hover, text) in [
+            (
+                true,
+                Color32::from_rgb(255, 63, 86),
+                Color32::from_rgb(255, 97, 115),
+                Color32::BLACK,
+            ),
+            (
+                false,
+                Color32::from_rgb(65, 65, 69),
+                color(hover_fill([65, 65, 69])),
+                color(theme.text),
+            ),
+        ] {
+            let ctx = context();
+            let mut rect = Rect::NOTHING;
+            for (pointer, expected) in [(false, fill), (true, hover), (true, hover)] {
+                let mut input = RawInput::default();
+                if pointer {
+                    input.events.push(Event::PointerMoved(rect.center()));
+                }
+                let output = ctx.run(input, |ctx| {
+                    CentralPanel::default().show(ctx, |ui| {
+                        *ui.visuals_mut() = theme.visuals();
+                        rect = ui
+                            .add(if danger {
+                                danger_button("Remove plugin", &theme)
+                            } else {
+                                cancel_button(&theme)
+                            })
+                            .rect;
+                    });
+                });
+                assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+                    Shape::Rect(r) if r.rect == rect && r.fill == expected
+                        && r.stroke.is_empty())));
+                assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+                    Shape::Text(t) if t.galley.job.sections[0].format.color == text)));
             }
         }
     }

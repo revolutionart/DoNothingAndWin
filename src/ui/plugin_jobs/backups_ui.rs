@@ -176,88 +176,83 @@ impl Workspace {
                     action = Some(Action::Refresh);
                 }
                 if entries.is_empty() && !busy {
-                    ui.label("No plugin backups yet. Your next plugin update will save the current version here.");
+                    empty::list(
+                        ui,
+                        &theme,
+                        "No plugin backups yet",
+                        "Your next plugin update saves the current version here.",
+                    );
                 }
                 for backup in &entries {
                     ui.push_id(&backup.id, |ui| {
-                        Frame::new()
-                            .fill(color(theme.card))
-                            .stroke(Stroke::new(1., color(theme.border)))
-                            .corner_radius(6.)
-                            .inner_margin(14.)
-                            .show(ui, |ui| {
-                                ui.set_width((ui.available_width() - 2.).max(200.));
-                                ui.label(
-                                    RichText::new(format!(
-                                        "{} • {}",
-                                        backup.name,
-                                        plugins::display_version(&backup.version)
-                                    ))
-                                    .strong()
-                                    .color(color(theme.text)),
-                                );
-                                let age =
-                                    engine_workspace::epic::now().saturating_sub(backup.created);
-                                let saved = if age < 60 {
-                                    "just now".into()
-                                } else if age < 3600 {
-                                    format!("{} ago", quantity(age / 60, "minute"))
-                                } else if age < 86400 {
-                                    format!("{} ago", quantity(age / 3600, "hour"))
+                        card_frame(&theme).inner_margin(14.).show(ui, |ui| {
+                            ui.set_width((ui.available_width() - 2.).max(200.));
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} • {}",
+                                    backup.name,
+                                    plugins::display_version(&backup.version)
+                                ))
+                                .strong()
+                                .color(color(theme.text)),
+                            );
+                            let age = engine_workspace::epic::now().saturating_sub(backup.created);
+                            let saved = if age < 60 {
+                                "just now".into()
+                            } else if age < 3600 {
+                                format!("{} ago", quantity(age / 60, "minute"))
+                            } else if age < 86400 {
+                                format!("{} ago", quantity(age / 3600, "hour"))
+                            } else {
+                                format!("{} ago", quantity(age / 86400, "day"))
+                            };
+                            let retention = if backup.kept {
+                                "Kept until manually deleted".into()
+                            } else if let Some(expires) = backup.expires {
+                                let seconds = expires.saturating_sub(engine_workspace::epic::now());
+                                if seconds == 0 {
+                                    "Expired — removed on next cleanup".into()
                                 } else {
-                                    format!("{} ago", quantity(age / 86400, "day"))
-                                };
-                                let retention = if backup.kept {
-                                    "Kept until manually deleted".into()
-                                } else if let Some(expires) = backup.expires {
-                                    let seconds =
-                                        expires.saturating_sub(engine_workspace::epic::now());
-                                    if seconds == 0 {
-                                        "Expired — removed on next cleanup".into()
-                                    } else {
-                                        format!(
-                                            "Expires in {}",
-                                            quantity(seconds.div_ceil(86400), "day")
-                                        )
-                                    }
-                                } else {
-                                    "Kept until manually deleted".into()
-                                };
-                                ui.label(
-                                    RichText::new(format!(
-                                        "Saved {saved} • {:.1} MB • {retention}",
-                                        backup.bytes as f64 / 1_000_000.
-                                    ))
-                                    .color(color(theme.muted)),
-                                );
-                                ui.horizontal_wrapped(|ui| {
-                                    let mut kept = backup.kept;
-                                    if ui
-                                        .add_enabled(
-                                            !busy,
-                                            buttons::checkbox(&mut kept, "Keep", &theme),
-                                        )
-                                        .changed()
-                                    {
-                                        action = Some(Action::Keep(backup.id.clone(), kept));
-                                    }
-                                    if ui
-                                        .add_enabled(!busy, primary_button("Restore", &theme))
-                                        .clicked()
-                                    {
-                                        request = Some(Action::Restore(backup.id.clone()));
-                                    }
-                                    if ui
-                                        .add_enabled(
-                                            !busy,
-                                            buttons::secondary_button("Delete backup"),
-                                        )
-                                        .clicked()
-                                    {
-                                        request = Some(Action::Delete(backup.id.clone()));
-                                    }
-                                });
+                                    format!(
+                                        "Expires in {}",
+                                        quantity(seconds.div_ceil(86400), "day")
+                                    )
+                                }
+                            } else {
+                                "Kept until manually deleted".into()
+                            };
+                            ui.label(
+                                RichText::new(format!(
+                                    "Saved {saved} • {:.1} MB • {retention}",
+                                    backup.bytes as f64 / 1_000_000.
+                                ))
+                                .color(color(theme.muted)),
+                            );
+                            ui.horizontal_wrapped(|ui| {
+                                let mut kept = backup.kept;
+                                if ui
+                                    .add_enabled(
+                                        !busy,
+                                        buttons::checkbox(&mut kept, "Keep", &theme),
+                                    )
+                                    .changed()
+                                {
+                                    action = Some(Action::Keep(backup.id.clone(), kept));
+                                }
+                                if ui
+                                    .add_enabled(!busy, primary_button("Restore", &theme))
+                                    .clicked()
+                                {
+                                    request = Some(Action::Restore(backup.id.clone()));
+                                }
+                                if ui
+                                    .add_enabled(!busy, buttons::secondary_button("Delete backup"))
+                                    .clicked()
+                                {
+                                    request = Some(Action::Delete(backup.id.clone()));
+                                }
                             });
+                        });
                     });
                 }
                 if let Some(confirm) = &confirm {
@@ -274,17 +269,13 @@ impl Workspace {
                             format!("Permanently delete the backup of {} {}? The installed plugin will stay unchanged.",backup.name,plugins::display_version(&backup.version))
                         });
                         ui.horizontal(|ui| {
-                            let mut danger = theme.clone();
-                            danger.accent = theme.danger;
-                            danger.accent_hover = theme.danger;
-                            danger.on_accent = [255, 255, 255];
                             if ui
                                 .add_enabled(
                                     !busy,
                                     if restoring {
                                         primary_button("Restore backup", &theme)
                                     } else {
-                                        primary_button("Delete permanently", &danger)
+                                        buttons::danger_button("Delete permanently", &theme)
                                     },
                                 )
                                 .clicked()
@@ -292,7 +283,7 @@ impl Workspace {
                                 action = Some(confirm.clone());
                             }
                             if ui
-                                .add_enabled(!busy, buttons::secondary_button("Cancel"))
+                                .add_enabled(!busy, buttons::cancel_button(&theme))
                                 .clicked()
                             {
                                 cancel = true;
@@ -303,8 +294,7 @@ impl Workspace {
                 if busy {
                     ui.add(loading::spinner(&theme));
                     if self.plugin_work.progress.is_some() {
-                        self.plugin_work
-                            .show_progress(ui, &theme, &self.textures, false);
+                        self.plugin_work.show_progress(ui, &theme, &self.textures);
                     }
                 }
                 if !status.is_empty() {

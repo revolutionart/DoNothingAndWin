@@ -437,13 +437,18 @@ impl Workspace {
         let Some(worker) = self.transfer.operation.install() else {
             return;
         };
+        self.transfer.state = "Installing Unreal Engine".into();
+        // An installation started elsewhere also gets a card that shows its progress.
+        if let Some(release) = self.transfer.release.clone() {
+            self.transfer.state += &format!(" {}", release.version_label());
+            self.add_engine_draft(&release.app);
+        }
         let (tx, control, progress) = (worker.events, worker.control, worker.progress);
         self.transfer.activity = Default::default();
         self.transfer
             .activity
             .sample_totals("engine", [0; 3], Instant::now());
         self.transfer.modal = false;
-        self.transfer.state = "Preparing download…".into();
         self.page = Page::Downloads;
         std::thread::spawn(move || {
             let result = installer::install(&plan, &control, progress);
@@ -621,16 +626,14 @@ impl Workspace {
         index: usize,
         r: [f32; 4],
     ) {
+        if self.installing_engine_card(ui, c, index, r) {
+            return;
+        }
         let [x, y, w, h] = r;
-        let (pending_fill, pending_border) = if self.theme.dark {
-            ([27, 31, 34], [80, 90, 100])
-        } else {
-            ([226, 232, 241], [173, 185, 201])
-        };
-        c.fill(ui, r, pending_fill, 6.);
+        c.fill(ui, r, self.theme.tile(), CARD_RADIUS);
         // Rounded dashed outline distinguishes a planned installation from an installed engine.
         let bounds = c.rect(r).shrink(0.75 * c.scale());
-        let radius = 6. * c.scale();
+        let radius = CARD_RADIUS * c.scale();
         let mut outline = Vec::new();
         for (center, start) in [
             (pos2(bounds.right() - radius, bounds.top() + radius), -90.),
@@ -646,7 +649,7 @@ impl Workspace {
         outline.push(outline[0]);
         ui.painter().extend(egui::Shape::dashed_line(
             &outline,
-            Stroke::new(c.scale(), color(pending_border)),
+            Stroke::new(c.scale(), color(self.theme.subtle)),
             5. * c.scale(),
             3. * c.scale(),
         ));
@@ -671,8 +674,6 @@ impl Workspace {
         ui.scope_builder(
             UiBuilder::new().max_rect(c.rect([x + 20., y + 15., w - 40., 32.])),
             |ui| {
-                ui.visuals_mut().widgets.inactive.bg_fill = color(self.theme.background);
-                ui.visuals_mut().widgets.inactive.weak_bg_fill = color(self.theme.background);
                 AppComboBox::new(&self.theme, ("pending-engine-version", index))
                     .selected_text(title)
                     .width(w - 54.)
@@ -713,32 +714,15 @@ impl Workspace {
                 Sense::click(),
             )
             .on_hover_cursor(CursorIcon::PointingHand);
+        ui.painter().rect_filled(
+            menu.rect,
+            BUTTON_RADIUS,
+            buttons::state(&menu).ghost(self.theme.tile()),
+        );
         for offset in [-5., 0., 5.] {
             c.circle(ui, x + w - 28., y + h - 30. + offset, 1.7, self.theme.muted);
         }
-        let mut remove = false;
-        let active_install = self.transfer.busy() && self.transfer.is_install_for(&current);
-        Popup::menu(&menu)
-            .frame(menu_frame(&self.theme))
-            .show(|ui| {
-                style_menu(ui, &self.theme);
-                if ui
-                    .add_enabled(!active_install, buttons::secondary_button("Remove"))
-                    .on_disabled_hover_text(
-                        "Stop this engine installation in Downloads before removing it.",
-                    )
-                    .clone()
-                    .on_hover_cursor(CursorIcon::PointingHand)
-                    .clicked()
-                {
-                    remove = true;
-                    ui.close();
-                }
-            });
-        if remove {
-            self.prefs.pending_engines.remove(index);
-            self.transfer.dismiss_install_for(&current);
-            self.persist();
+        if self.pending_engine_menu(&menu, index, &current) {
             return;
         }
         let selected = releases
@@ -753,6 +737,11 @@ impl Workspace {
             None,
             true,
         ) {
+            if self.transfer.preparing() && self.transfer.is_install_for(&current) {
+                // The dialog was closed while it was still loading.
+                self.transfer.modal = true;
+                return;
+            }
             if self.transfer.busy() || self.plugin_work.mutating {
                 self.notify("Another installation is running.");
                 return;
@@ -799,7 +788,7 @@ impl Workspace {
                     .map(|release| release.app.clone())
                     .unwrap_or_default();
                 ui.label("Folder");
-                dialog::folder(ui, &mut self.transfer.parent);
+                dialog::folder(ui, &self.theme, &mut self.transfer.parent);
                 let target = PathBuf::from(&self.transfer.parent).join(&folder_name);
                 let occupied = target.exists()
                     && (!target.is_dir()
@@ -884,9 +873,8 @@ impl Workspace {
         }
         if options {
             if let Some(plan) = self.transfer.operation.plan() {
-                self.transfer.component_options = Some(
-                    super::engine_options::Options::from_install_plan(plan.clone()),
-                );
+                self.transfer.component_options =
+                    Some(super::engine_options::Options::from_install_plan(plan));
             }
         }
         if install {

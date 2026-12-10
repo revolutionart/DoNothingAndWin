@@ -161,11 +161,12 @@ pub(super) fn banner(ui: &mut Ui, c: &Canvas, y: f32, label: &str, update: bool)
         .on_hover_cursor(CursorIcon::PointingHand)
         .on_hover_text("Dismiss this preview banner");
     dismiss.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Dismiss preview banner"));
-    let close_color = if dismiss.hovered() {
-        c.theme.text
-    } else {
-        c.theme.muted
-    };
+    ui.painter().rect_filled(
+        dismiss.rect,
+        BUTTON_RADIUS,
+        buttons::state(&dismiss).ghost(c.theme.card),
+    );
+    let close_color = c.theme.muted;
     let close_x = right - 20.;
     let close_y = y + 19.;
     c.line(

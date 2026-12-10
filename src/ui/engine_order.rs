@@ -96,7 +96,7 @@ pub(super) fn paint_drag_label(ctx: &Context, engines: &[Installation], theme: &
     painter.rect(
         rect,
         5.,
-        color(theme.card),
+        color(theme.tile()),
         Stroke::new(2., color(theme.accent_hover)),
         StrokeKind::Inside,
     );

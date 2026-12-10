@@ -7,6 +7,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex,
+        atomic::Ordering,
         mpsc::{self, Receiver, Sender, TryRecvError},
     },
 };
@@ -89,6 +90,17 @@ impl Operation {
     }
     pub fn progress(&self) -> Progress {
         self.progress.lock().unwrap().clone()
+    }
+    /// The installed engine that is being updated, verified, changed or removed.
+    pub fn engine(&self) -> Option<&Installation> {
+        self.engine.as_ref()
+    }
+    /// The installation started, but stopped or failed before it was done.
+    pub fn halted(&self) -> bool {
+        self.phase == Phase::Failed && self.can_resume()
+    }
+    pub fn stop_requested(&self) -> bool {
+        self.control.cancel.load(Ordering::Relaxed)
     }
     pub fn can_stop(&self) -> bool {
         self.transferring() && self.kind != Kind::Remove && !self.committed()
@@ -189,11 +201,27 @@ impl Operation {
         }
         Some(event)
     }
+    /// Explicit render-only fixture of a stopped installation.
+    pub fn preview_halted(&mut self) {
+        *self = Self {
+            phase: Phase::Failed,
+            plan: Some(Arc::new(Plan {
+                manifest: Default::default(),
+                bases: vec![],
+                target: PathBuf::new(),
+                tags: vec![],
+                selected: vec![],
+            })),
+            ..Self::default()
+        };
+        self.control.stop();
+    }
     // Explicit render-only fixture; never schedules a worker or touches disk.
-    pub fn preview(&mut self, kind: Kind, progress: Progress) {
+    pub fn preview(&mut self, kind: Kind, engine: Option<Installation>, progress: Progress) {
         *self = Self {
             phase: Phase::Running,
             kind,
+            engine,
             progress: Arc::new(Mutex::new(progress)),
             ..Self::default()
         };
@@ -246,7 +274,9 @@ mod tests {
             .unwrap();
         op.poll();
         assert!(op.can_resume());
+        assert!(op.halted());
         let worker = op.install().unwrap();
+        assert!(!op.halted());
         worker
             .events
             .send(Event::Finished(Ok("destination/UE_5.4".into())))

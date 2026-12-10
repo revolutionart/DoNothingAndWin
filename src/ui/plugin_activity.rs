@@ -94,7 +94,6 @@ impl Activity {
         t: &Theme,
         p: &plugin_jobs::PluginProgress,
         textures: &HashMap<String, TextureHandle>,
-        bordered: bool,
     ) {
         self.show_card(
             ui,
@@ -120,7 +119,6 @@ impl Activity {
                 files_total: p.state.files_total,
             },
             textures,
-            bordered,
         );
     }
 
@@ -130,10 +128,9 @@ impl Activity {
         t: &Theme,
         p: &Card<'_>,
         textures: &HashMap<String, TextureHandle>,
-        bordered: bool,
     ) {
-        Frame::new().fill(color(t.card)).stroke(if bordered { Stroke::new(1., color(t.border)) } else { Stroke::NONE })
-            .corner_radius(10.).inner_margin(16).show(ui, |ui| {
+        card_frame(t)
+            .inner_margin(16).show(ui, |ui| {
                 ui.spacing_mut().item_spacing = vec2(10., 5.);
                 ui.spacing_mut().interact_size.y = 20.;
                 ui.style_mut().override_font_id = Some(FontId::proportional(14.));
@@ -158,7 +155,7 @@ impl Activity {
                 if let Some(fraction) = p.fraction {
                     ui.painter().rect_filled(bar, 2., color(t.border));
                     let filled = Rect::from_min_size(bar.min, vec2(bar.width()*fraction, bar.height()));
-                    ui.painter().rect_filled(filled, 2., Color32::from_rgb(53, 187, 233));
+                    ui.painter().rect_filled(filled, 2., color(t.accent));
                 } else {
                     let mut bar_ui = ui.new_child(UiBuilder::new().max_rect(bar));
                     indeterminate_progress(&mut bar_ui, bar.width(), 5., t.accent, t.border);

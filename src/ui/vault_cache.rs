@@ -14,7 +14,7 @@ pub(super) struct Vault {
     rx: Option<Receiver<Event>>,
     error: Option<String>,
     progress: String,
-    search: String,
+    pub(super) search: String,
     sort_name: bool,
     confirm: Option<Entry>,
     remove_rx: Option<Receiver<Result<(), String>>>,
@@ -33,6 +33,11 @@ struct BackupOverview {
     managing: bool,
     loaded: bool,
 }
+impl BackupOverview {
+    fn reading(&self) -> bool {
+        self.rx.is_some() && self.rows.is_empty()
+    }
+}
 fn size(bytes: u64) -> String {
     if bytes >= 1_000_000_000 {
         format!("{:.2} GB", bytes as f64 / 1e9)
@@ -46,38 +51,26 @@ fn size(bytes: u64) -> String {
 }
 pub(super) fn dots(ui: &mut Ui, theme: &Theme) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(32., 32.), Sense::click());
-    let hovered = response.hovered();
     ui.painter().rect_filled(
         rect,
-        4.,
-        color(if hovered {
-            SIDEBAR_HIGHLIGHT
-        } else {
-            theme.card
-        }),
-    );
-    ui.painter().rect_stroke(
-        rect,
-        4.,
-        Stroke::new(1., color(theme.border)),
-        StrokeKind::Inside,
+        BUTTON_RADIUS,
+        color(buttons::state(&response).fill(theme.control())),
     );
     downloads::draw_icon(
         ui,
         theme,
         Icon::Dots,
         Rect::from_center_size(rect.center(), vec2(16., 16.)),
-        if hovered {
-            SIDEBAR_ON_HIGHLIGHT
-        } else {
-            theme.muted
-        },
+        theme.text,
     );
     response
         .on_hover_cursor(CursorIcon::PointingHand)
         .on_hover_text("More options")
 }
 impl Vault {
+    pub(super) fn show_backups(&mut self) {
+        self.backups.shown = true;
+    }
     pub(super) fn preview_entries(&self) -> Vec<Entry> {
         self.inventory
             .as_ref()
@@ -244,12 +237,12 @@ impl Workspace {
             ctx.request_repaint();
         });
     }
-    fn backup_overview(&mut self, ui: &mut Ui, theme: &Theme) {
+    fn refresh_backup_overview(&mut self, ctx: &Context) {
         let managing = self.plugin_work.managing_backups();
         let closed = self.vault.backups.managing && !managing;
         self.vault.backups.managing = managing;
         if !self.vault.backups.loaded || closed {
-            self.load_backup_overview(ui.ctx());
+            self.load_backup_overview(ctx);
         }
         if let Some(rows) = self
             .vault
@@ -262,80 +255,229 @@ impl Workspace {
             self.vault.backups.rx = None;
             self.vault.backups.loaded = true;
         }
-        let reading = self.vault.backups.rx.is_some() && self.vault.backups.rows.is_empty();
-        let total: u64 = self.vault.backups.rows.iter().map(|row| row.2).sum();
-        let count: usize = self.vault.backups.rows.iter().map(|row| row.1).sum();
-        ui.label(
-            RichText::new(if reading {
-                "Reading plugin backups…".to_owned()
+    }
+    /// The size of the cache and its menu at the left, the filters at the right.
+    fn cache_bar(&mut self, ui: &mut Ui, theme: &Theme, cache_roots: &[String], scanning: bool) {
+        let total = self
+            .vault
+            .inventory
+            .as_ref()
+            .map(|i| i.entries.iter().map(|e| e.bytes).sum())
+            .unwrap_or(0);
+        let count = self
+            .vault
+            .inventory
+            .as_ref()
+            .map(|i| i.entries.iter().filter(|e| !e.is_metadata()).count())
+            .unwrap_or(0);
+
+        let title = if self.vault.inventory.is_none() && self.vault.rx.is_some() {
+            "Calculating cache size…".into()
+        } else {
+            format!("{} in {count} items", size(total))
+        };
+        let title = page_bar::title(ui, theme, title);
+        let left = title.size().x + 12. + 32. + if scanning { 12. + 24. } else { 0. };
+        let sort_width = 160.;
+        let location_width = 240.;
+        let mut controls = page_bar::CONTROL_GAP + sort_width;
+        if cache_roots.len() > 1 {
+            controls += location_width + page_bar::CONTROL_GAP;
+        }
+        let mut bar = page_bar::show(ui, theme, left, controls);
+        {
+            let ui = &mut bar.left;
+            page_bar::add_text(ui, title);
+            let menu = dots(ui, theme);
+            if std::env::args().any(|a| a == "--cache-health-menu-preview") {
+                Popup::open_id(ui.ctx(), menu.id.with("popup"));
+            }
+            menu::button(theme, &menu).show(|ui| {
+                if ui
+                    .add_enabled(!scanning, buttons::secondary_button("Refresh cache"))
+                    .clicked()
+                {
+                    self.scan_vault_cache(ui.ctx());
+                    ui.close();
+                }
+                if ui
+                    .add(buttons::secondary_button("Verify cache now"))
+                    .clicked()
+                {
+                    self.start_cache_verification(
+                        engine_workspace::vault_health::Selection::All,
+                        false,
+                        ui.ctx(),
+                    );
+                    ui.close();
+                }
+                if self.cache_health.busy()
+                    && ui
+                        .add(buttons::secondary_button("Stop verification"))
+                        .clicked()
+                {
+                    self.cache_health.cancel();
+                    ui.close();
+                }
+                menu::submenu(ui, "Show cache folder", |ui| {
+                    for root in cache_roots {
+                        if ui
+                            .add(buttons::secondary_button(dialog::display_path(root)))
+                            .clicked()
+                        {
+                            if let Err(error) = platform::open_external(root) {
+                                self.notify(error);
+                            }
+                            ui.close();
+                        }
+                    }
+                });
+                if ui
+                    .add(buttons::secondary_button("Download settings"))
+                    .clicked()
+                {
+                    self.page = Page::Downloads;
+                    self.downloads.settings = true;
+                    ui.close();
+                }
+            });
+            if scanning {
+                ui.add(loading::spinner(theme))
+                    .on_hover_text(format!("Scanning cache… {}", self.vault.progress));
+            }
+        }
+        let ui = &mut bar.right;
+        if cache_roots.len() > 1 {
+            AppComboBox::new(theme, "vault-location")
+                .bounded_width(location_width)
+                .selected_text(if self.vault.root_filter.is_empty() {
+                    "All cache locations".into()
+                } else {
+                    dialog::display_path(&self.vault.root_filter)
+                })
+                .show_ui(ui, |ui| {
+                    buttons::selectable_value(
+                        ui,
+                        &mut self.vault.root_filter,
+                        String::new(),
+                        "All cache locations",
+                    );
+                    for root in cache_roots {
+                        buttons::selectable_value(
+                            ui,
+                            &mut self.vault.root_filter,
+                            root.clone(),
+                            dialog::display_path(root),
+                        );
+                    }
+                });
+        }
+        field::search(
+            ui,
+            &mut self.vault.search,
+            "Search cache…",
+            bar.search_width,
+            theme,
+        );
+        let combo = AppComboBox::new(theme, "vault-sort")
+            .selected_text(if self.vault.sort_name {
+                "Name A-Z"
             } else {
-                format!(
-                    "{} in {count} plugin backup{}",
-                    size(total),
-                    if count == 1 { "" } else { "s" }
-                )
+                "Largest first"
             })
-            .size(20.)
-            .color(color(theme.text)),
-        );
-        ui.label(
-            RichText::new("Before a plugin update, the launcher saves the installed version inside the engine folder so you can restore it. Backups are deleted after the retention period unless you keep them.")
-                .color(color(theme.muted)),
-        );
+            .width(sort_width)
+            .show_ui(ui, |ui| {
+                buttons::selectable_value(ui, &mut self.vault.sort_name, false, "Largest first");
+                buttons::selectable_value(ui, &mut self.vault.sort_name, true, "Name A-Z");
+            });
+        if self.layout_probe.is_some() && std::env::args().any(|a| a == "--control-menu-preview") {
+            Popup::open_id(ui.ctx(), combo.response.id.with("popup"));
+        }
+    }
+    fn backup_bar(&mut self, ui: &mut Ui, theme: &Theme) {
+        self.refresh_backup_overview(ui.ctx());
+        let backups = &self.vault.backups;
+        let total: u64 = backups.rows.iter().map(|row| row.2).sum();
+        let count: usize = backups.rows.iter().map(|row| row.1).sum();
+        let title = if backups.reading() {
+            "Reading plugin backups…".to_owned()
+        } else {
+            format!(
+                "{} in {count} plugin backup{}",
+                size(total),
+                if count == 1 { "" } else { "s" }
+            )
+        };
+        let title = page_bar::title(ui, theme, title);
+        let mut bar = page_bar::show(ui, theme, title.size().x, 0.);
+        page_bar::add_text(&mut bar.left, title);
+        let note = page_bar::note(ui, theme, "Saved before each plugin update");
+        bar.left
+            .with_layout(Layout::right_to_left(Align::Center), |ui| {
+                page_bar::add_text(ui, note)
+            })
+            .inner
+            .on_hover_text("Before a plugin update, the launcher saves the installed version inside the engine folder so you can restore it. Backups are deleted after the retention period unless you keep them.");
+    }
+    fn backup_overview(&mut self, ui: &mut Ui, theme: &Theme) {
         let busy = self.vault_busy();
         let mut open = None;
+        if self.vault.backups.rows.is_empty() {
+            if self.vault.backups.reading() {
+                return;
+            }
+            empty::page(
+                ui,
+                theme,
+                "No installed engines",
+                "Plugin backups appear here for each installed engine.",
+            );
+            return;
+        }
         AppScrollArea::vertical(theme)
             .id_salt("storage-backups")
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                if !reading && self.vault.backups.rows.is_empty() {
-                    ui.label("No installed engines found.");
-                }
                 for (engine, count, bytes) in &self.vault.backups.rows {
-                    Frame::new()
-                        .fill(color(theme.card))
-                        .stroke(Stroke::new(1., color(theme.border)))
-                        .corner_radius(6.)
-                        .inner_margin(14.)
-                        .show(ui, |ui| {
-                            ui.set_width((ui.available_width() - 2.).max(200.));
-                            ui.horizontal(|ui| {
-                                ui.vertical(|ui| {
-                                    ui.label(
-                                        RichText::new(format!("Unreal Engine {}", engine.version))
-                                            .strong()
-                                            .color(color(theme.text)),
-                                    );
-                                    ui.label(
-                                        RichText::new(if *count == 0 {
-                                            "No plugin backups".to_owned()
-                                        } else {
-                                            format!(
-                                                "{count} plugin backup{} • {}",
-                                                if *count == 1 { "" } else { "s" },
-                                                size(*bytes)
-                                            )
-                                        })
-                                        .color(color(theme.muted)),
-                                    );
-                                });
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if ui
-                                        .add_enabled(
-                                            !busy && *count > 0,
-                                            buttons::secondary_button("Manage backups"),
+                    card_frame(theme).inner_margin(14.).show(ui, |ui| {
+                        ui.set_width((ui.available_width() - 2.).max(200.));
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    RichText::new(format!("Unreal Engine {}", engine.version))
+                                        .strong()
+                                        .color(color(theme.text)),
+                                );
+                                ui.label(
+                                    RichText::new(if *count == 0 {
+                                        "No plugin backups".to_owned()
+                                    } else {
+                                        format!(
+                                            "{count} plugin backup{} • {}",
+                                            if *count == 1 { "" } else { "s" },
+                                            size(*bytes)
                                         )
-                                        .on_hover_cursor(CursorIcon::PointingHand)
-                                        .on_hover_text(
-                                            "Keep, restore or delete the plugin backups of this engine",
-                                        )
-                                        .clicked()
-                                    {
-                                        open = Some(engine.clone());
-                                    }
-                                });
+                                    })
+                                    .color(color(theme.muted)),
+                                );
+                            });
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui
+                                    .add_enabled(
+                                        !busy && *count > 0,
+                                        buttons::secondary_button("Manage backups"),
+                                    )
+                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                    .on_hover_text(
+                                        "Keep, restore or delete the plugin backups of this engine",
+                                    )
+                                    .clicked()
+                                {
+                                    open = Some(engine.clone());
+                                }
                             });
                         });
+                    });
                 }
             });
         if let Some(engine) = open {
@@ -356,9 +498,7 @@ impl Workspace {
         }
         let scanning = self.vault.rx.is_some()
             || (self.layout_probe.is_some() && std::env::args().any(|a| a == "--loading-preview"));
-        // Same origin, spacing and tab row as Downloads, so the tabs of both
-        // pages sit on the same pixels.
-        let top = PageHeaderLayout::new().divider_y + downloads::PAGE_CONTENT_TOP_GAP;
+        let top = PageHeaderLayout::new().divider_y + FILTER_ROW_GAP;
         let rect = c.rect([
             downloads::PAGE_CONTENT_LEFT,
             top,
@@ -368,12 +508,15 @@ impl Workspace {
         ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
             downloads::page_content_style(ui);
             ui.set_width(ui.available_width());
-            let backups = self.vault.backups.shown;
-            if let Some(index) = downloads::page_tabs(
-                ui,
-                &theme,
-                &[("Vault Cache", !backups), ("Backups", backups)],
-            ) && (index == 1) != backups
+            let shown = self.vault.backups.shown;
+            if shown {
+                self.backup_bar(ui, &theme);
+            } else {
+                self.cache_bar(ui, &theme, &cache_roots, scanning);
+            }
+            if let Some(index) =
+                downloads::page_tabs(ui, &theme, &[("Vault Cache", !shown), ("Backups", shown)])
+                && (index == 1) != shown
             {
                 self.vault.backups.shown = index == 1;
                 // Counts may have changed while the other tab was open.
@@ -381,172 +524,10 @@ impl Workspace {
             }
             ui.spacing_mut().item_spacing = vec2(16., 12.);
             ui.spacing_mut().button_padding = vec2(14., 8.);
-            if self.vault.backups.shown {
+            if shown {
                 self.backup_overview(ui, &theme);
                 return;
             }
-            ui.horizontal_wrapped(|ui| {
-                let total = self
-                    .vault
-                    .inventory
-                    .as_ref()
-                    .map(|i| i.entries.iter().map(|e| e.bytes).sum())
-                    .unwrap_or(0);
-                let count = self
-                    .vault
-                    .inventory
-                    .as_ref()
-                    .map(|i| i.entries.iter().filter(|e| !e.is_metadata()).count())
-                    .unwrap_or(0);
-                ui.label(
-                    RichText::new(
-                        if self.vault.inventory.is_none() && self.vault.rx.is_some() {
-                            "Calculating cache size…".into()
-                        } else {
-                            format!("{} in {count} items", size(total))
-                        },
-                    )
-                    .size(20.)
-                    .color(color(theme.text)),
-                );
-                let menu = dots(ui, &theme);
-                if std::env::args().any(|a| a == "--cache-health-menu-preview") {
-                    Popup::open_id(ui.ctx(), menu.id.with("popup"));
-                }
-                Popup::menu(&menu).frame(menu_frame(&theme)).show(|ui| {
-                    style_menu(ui, &theme);
-                    if ui
-                        .add_enabled(!scanning, buttons::secondary_button("Refresh cache"))
-                        .clicked()
-                    {
-                        self.scan_vault_cache(ui.ctx());
-                        ui.close();
-                    }
-                    if ui
-                        .add(buttons::secondary_button("Verify cache now"))
-                        .clicked()
-                    {
-                        self.start_cache_verification(
-                            engine_workspace::vault_health::Selection::All,
-                            false,
-                            ui.ctx(),
-                        );
-                        ui.close();
-                    }
-                    if self.cache_health.busy()
-                        && ui
-                            .add(buttons::secondary_button("Stop verification"))
-                            .clicked()
-                    {
-                        self.cache_health.cancel();
-                        ui.close();
-                    }
-                    ui.menu_button("Show cache folder", |ui| {
-                        style_menu(ui, &theme);
-                        for root in &cache_roots {
-                            if ui
-                                .add(buttons::secondary_button(dialog::display_path(root)))
-                                .clicked()
-                            {
-                                if let Err(error) = platform::open_external(root) {
-                                    self.notify(error);
-                                }
-                                ui.close();
-                            }
-                        }
-                    });
-                    if ui
-                        .add(buttons::secondary_button("Download settings"))
-                        .clicked()
-                    {
-                        self.page = Page::Downloads;
-                        self.downloads.settings = true;
-                        ui.close();
-                    }
-                });
-            });
-            ui.add(
-                Label::new(
-                    RichText::new(if cache_roots.len() == 1 {
-                        self.prefs.fab_cache.clone()
-                    } else {
-                        format!(
-                            "{} cache locations • Total across all locations",
-                            cache_roots.len()
-                        )
-                    })
-                    .color(color(theme.muted)),
-                )
-                .truncate(),
-            )
-            .on_hover_text(cache_roots.join("\n"));
-            let filter_controls_width = if cache_roots.len() > 1 {
-                240. + 160. + 2. * ui.spacing().item_spacing.x
-            } else {
-                160. + ui.spacing().item_spacing.x
-            };
-            let search_width = (ui.available_width() - filter_controls_width).clamp(140., 280.);
-            ui.horizontal_wrapped(|ui| {
-                if cache_roots.len() > 1 {
-                    AppComboBox::new(&theme, "vault-location")
-                        .bounded_width(240.)
-                        .selected_text(if self.vault.root_filter.is_empty() {
-                            "All cache locations".into()
-                        } else {
-                            dialog::display_path(&self.vault.root_filter)
-                        })
-                        .show_ui(ui, |ui| {
-                            buttons::selectable_value(
-                                ui,
-                                &mut self.vault.root_filter,
-                                String::new(),
-                                "All cache locations",
-                            );
-                            for root in &cache_roots {
-                                buttons::selectable_value(
-                                    ui,
-                                    &mut self.vault.root_filter,
-                                    root.clone(),
-                                    dialog::display_path(root),
-                                );
-                            }
-                        });
-                }
-                search_field(
-                    ui,
-                    &mut self.vault.search,
-                    "Search cache…",
-                    search_width,
-                    &theme,
-                    1.,
-                );
-                let combo = AppComboBox::new(&theme, "vault-sort")
-                    .selected_text(if self.vault.sort_name {
-                        "Name A-Z"
-                    } else {
-                        "Largest first"
-                    })
-                    .width(160.)
-                    .show_ui(ui, |ui| {
-                        buttons::selectable_value(
-                            ui,
-                            &mut self.vault.sort_name,
-                            false,
-                            "Largest first",
-                        );
-                        buttons::selectable_value(ui, &mut self.vault.sort_name, true, "Name A-Z");
-                    });
-                if self.layout_probe.is_some()
-                    && std::env::args().any(|a| a == "--control-menu-preview")
-                {
-                    Popup::open_id(ui.ctx(), combo.response.id.with("popup"));
-                }
-                if scanning {
-                    ui.add(loading::spinner(&theme));
-                    ui.label("Scanning cache…")
-                        .on_hover_text(&self.vault.progress);
-                }
-            });
             if let Some(error) = &self.vault.error {
                 ui.colored_label(color(theme.warning), error);
             }
@@ -608,17 +589,27 @@ impl Workspace {
                     b.bytes.cmp(&a.bytes).then(a.title.cmp(&b.title))
                 });
             }
+            if entries.is_empty() {
+                if self.vault.rx.is_none() && self.vault.error.is_none() {
+                    let (title, detail) = if search.is_empty() {
+                        (
+                            "No cached downloads",
+                            "Fab and engine downloads kept in this folder appear here.",
+                        )
+                    } else {
+                        (
+                            "No matching downloads",
+                            "Try another search or cache folder.",
+                        )
+                    };
+                    empty::page(ui, &theme, title, detail);
+                }
+                return;
+            }
             AppScrollArea::vertical(&theme)
                 .id_salt("vault-cards")
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    if entries.is_empty() && self.vault.rx.is_none() && self.vault.error.is_none() {
-                        ui.label(if search.is_empty() {
-                            "No cached downloads found in this folder."
-                        } else {
-                            "No cache items match your search."
-                        });
-                    }
                     let columns = ((ui.available_width() + 16.) / 286.).floor().max(1.) as usize;
                     let width = ((ui.available_width() - 16. * (columns - 1) as f32)
                         / columns as f32)
@@ -632,8 +623,9 @@ impl Workspace {
                     }
                 });
         });
-        self.vault_remove_dialog(ui.ctx());
+        self.with_dialog_theme(|app| app.vault_remove_dialog(ui.ctx()));
         if self.vault.chunk_info {
+            let theme = theme.dialog_theme();
             let mut open = true;
             dialog::show(
                 ui.ctx(),
@@ -673,101 +665,94 @@ impl Workspace {
                     ui.id().with("context"),
                     Sense::click(),
                 );
-                Frame::new()
-                    .fill(color(theme.card))
-                    .stroke(Stroke::new(1., color(theme.border)))
-                    .corner_radius(6.)
-                    .show(ui, |ui| {
-                        ui.set_width(width - 2.);
-                        let (picture, _) = ui.allocate_exact_size(
-                            vec2(width - 2., (width - 2.) * 0.54),
-                            Sense::hover(),
+                hover_card(ui, theme, |ui| {
+                    ui.set_width(width - 2.);
+                    let (picture, _) = ui
+                        .allocate_exact_size(vec2(width - 2., (width - 2.) * 0.54), Sense::hover());
+                    let key = item.map(|i| format!("fab:{}", i.key()));
+                    if let Some(item) = item {
+                        if let Some(url) = item.thumbnail() {
+                            self.queue_library_thumbnail(key.clone().unwrap(), url, ui.ctx());
+                        }
+                    }
+                    if let Some(tex) = key.as_ref().and_then(|k| self.textures.get(k)) {
+                        paint_thumbnail(
+                            ui,
+                            tex,
+                            picture,
+                            Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+                            thumbnail_top_corners(CARD_RADIUS - 1.),
                         );
-                        let key = item.map(|i| format!("fab:{}", i.key()));
-                        if let Some(item) = item {
-                            if let Some(url) = item.thumbnail() {
-                                self.queue_library_thumbnail(key.clone().unwrap(), url, ui.ctx());
-                            }
-                        }
-                        if let Some(tex) = key.as_ref().and_then(|k| self.textures.get(k)) {
-                            paint_thumbnail(
-                                ui,
-                                tex,
-                                picture,
-                                Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
-                                thumbnail_top_corners(5.),
+                    } else {
+                        ui.painter().rect_filled(
+                            picture,
+                            thumbnail_top_corners(CARD_RADIUS - 1.),
+                            color(theme.selection),
+                        );
+                        downloads::draw_icon(
+                            ui,
+                            theme,
+                            Icon::Database,
+                            Rect::from_center_size(
+                                picture.center()
+                                    - if entry.title == "Shared download chunks" {
+                                        vec2(0., 24.)
+                                    } else {
+                                        Vec2::ZERO
+                                    },
+                                vec2(40., 40.),
+                            ),
+                            theme.muted,
+                        );
+                        if entry.title == "Shared download chunks" {
+                            ui.painter().text(
+                                picture.center() + vec2(0., 16.),
+                                Align2::CENTER_CENTER,
+                                "Reusable download data",
+                                FontId::proportional(14.),
+                                color(theme.text),
                             );
-                        } else {
-                            ui.painter()
-                                .rect_filled(picture, 5., color(theme.selection));
-                            downloads::draw_icon(
-                                ui,
-                                theme,
-                                Icon::Database,
-                                Rect::from_center_size(
-                                    picture.center()
-                                        - if entry.title == "Shared download chunks" {
-                                            vec2(0., 24.)
-                                        } else {
-                                            Vec2::ZERO
-                                        },
-                                    vec2(40., 40.),
-                                ),
-                                theme.muted,
+                            ui.painter().text(
+                                picture.center() + vec2(0., 39.),
+                                Align2::CENTER_CENTER,
+                                "Safe to remove when idle",
+                                FontId::proportional(13.),
+                                color(theme.muted),
                             );
-                            if entry.title == "Shared download chunks" {
-                                ui.painter().text(
-                                    picture.center() + vec2(0., 16.),
-                                    Align2::CENTER_CENTER,
-                                    "Reusable download data",
-                                    FontId::proportional(14.),
-                                    color(theme.text),
-                                );
-                                ui.painter().text(
-                                    picture.center() + vec2(0., 39.),
-                                    Align2::CENTER_CENTER,
-                                    "Safe to remove when idle",
-                                    FontId::proportional(13.),
-                                    color(theme.muted),
-                                );
-                            }
                         }
-                        Frame::new().inner_margin(10).show(ui, |ui| {
-                            ui.set_width(width - 22.);
-                            ui.set_min_height(64.);
-                            ui.add(
-                                Label::new(RichText::new(title).color(color(theme.text)))
-                                    .truncate(),
-                            )
-                            .on_hover_text(title);
-                            self.cache_entry_health(ui, &entry.path);
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(format!(
-                                        "{}{}",
-                                        size(entry.bytes),
-                                        if entry.incomplete { " (partial)" } else { "" }
-                                    ))
-                                    .color(color(theme.muted)),
-                                );
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    let menu = dots(ui, theme);
-                                    if std::env::args()
-                                        .any(|a| a == "--cache-health-entry-menu-preview")
-                                        && title == "PCGEx"
-                                    {
-                                        Popup::open_id(ui.ctx(), menu.id.with("popup"));
-                                    }
-                                    Popup::menu(&menu)
-                                        .frame(menu_frame(theme))
-                                        .show(|ui| self.vault_entry_menu(ui, entry, item));
-                                });
+                    }
+                    Frame::new().inner_margin(10).show(ui, |ui| {
+                        ui.set_width(width - 22.);
+                        ui.set_min_height(64.);
+                        ui.add(
+                            Label::new(RichText::new(title).color(color(theme.text))).truncate(),
+                        )
+                        .on_hover_text(title);
+                        self.cache_entry_health(ui, &entry.path);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "{}{}",
+                                    size(entry.bytes),
+                                    if entry.incomplete { " (partial)" } else { "" }
+                                ))
+                                .color(color(theme.muted)),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let menu = dots(ui, theme);
+                                if std::env::args()
+                                    .any(|a| a == "--cache-health-entry-menu-preview")
+                                    && title == "PCGEx"
+                                {
+                                    Popup::open_id(ui.ctx(), menu.id.with("popup"));
+                                }
+                                menu::button(theme, &menu)
+                                    .show(|ui| self.vault_entry_menu(ui, entry, item));
                             });
                         });
                     });
-                Popup::context_menu(&response)
-                    .frame(menu_frame(theme))
-                    .show(|ui| self.vault_entry_menu(ui, entry, item));
+                });
+                menu::context(theme, &response).show(|ui| self.vault_entry_menu(ui, entry, item));
                 response.on_hover_text(entry.path.display().to_string());
             });
         });
@@ -778,7 +763,6 @@ impl Workspace {
         entry: &Entry,
         item: Option<&engine_workspace::fab::Item>,
     ) {
-        style_menu(ui, &self.theme);
         if ui
             .add(buttons::secondary_button("Verify cached files"))
             .clicked()
@@ -831,7 +815,6 @@ impl Workspace {
             return;
         };
         let mut open = true;
-        let mut cancel = false;
         let mut remove = false;
         let theme = self.theme.clone();
         dialog::show(
@@ -839,12 +822,16 @@ impl Workspace {
             &theme,
             "remove-vault-cache",
             "Remove cached files",
-            "Free space by removing this cached download.",
+            &format!("{} - {}", entry.title, size(entry.bytes)),
             &mut open,
             |ui| {
-                ui.label(RichText::new(&entry.title).strong());
-                ui.label(entry.path.display().to_string());
-                ui.label(format!("Remove {} from the cache? Installed projects, engines and plugins are kept. Future installs may need to download these files again.",size(entry.bytes)));
+                dialog::info(
+                    ui,
+                    &theme,
+                    "Cache location",
+                    &entry.path.display().to_string(),
+                );
+                ui.label("Installed projects, engines and plugins are kept. Future installs may need to download these files again.");
                 if entry.title == "Shared download chunks" {
                     ui.label("Safe to remove while transfers are idle. These reusable pieces of downloaded files help avoid repeat downloads. Removing them keeps installed content and separately saved plugin downloads, but future installs, updates or repairs may need to download the data again.");
                 }
@@ -854,20 +841,7 @@ impl Workspace {
                         ui.label("Removing cached files…");
                     });
                 } else {
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add_enabled(
-                                !self.vault_busy(),
-                                buttons::secondary_button("Remove cached files"),
-                            )
-                            .clicked()
-                        {
-                            remove = true;
-                        }
-                        if ui.add(buttons::secondary_button("Cancel")).clicked() {
-                            cancel = true;
-                        }
-                    });
+                    remove = dialog::footer(ui, &theme, "Remove", !self.vault_busy(), true);
                 }
             },
         );
@@ -888,7 +862,7 @@ impl Workspace {
                 ctx.request_repaint();
             });
         }
-        if (!open || cancel) && self.vault.remove_rx.is_none() {
+        if !open && self.vault.remove_rx.is_none() {
             self.vault.confirm = None;
         }
     }

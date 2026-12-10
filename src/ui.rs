@@ -5,9 +5,12 @@ mod clone_project;
 mod community;
 mod dialog;
 mod downloads;
+mod empty;
+mod engine_activity;
 mod engine_options;
 mod engine_order;
 mod engine_preview;
+mod field;
 pub(crate) mod frame_log;
 mod frame_pacing;
 mod free_offers;
@@ -17,7 +20,10 @@ mod library;
 mod library_folders;
 mod library_queue;
 mod loading;
+mod menu;
+mod names;
 mod navigation;
+mod page_bar;
 mod plugin_activity;
 mod plugin_jobs;
 mod plugins_view;
@@ -39,7 +45,7 @@ use engine_workspace::{
     model::*,
     platform,
     storage::{self, Preferences},
-    theme::{Theme, color},
+    theme::{Theme, card_hover_fill, color, hover_fill, pressed_fill},
 };
 use scrollbar::{AppComboBox, AppScrollArea};
 use std::{
@@ -101,6 +107,9 @@ enum Icon {
     Database,
     Back,
     Reset,
+    Trash,
+    Pencil,
+    Puzzle,
     Discord,
     Github,
 }
@@ -133,6 +142,7 @@ pub struct Workspace {
     category_manager: bool,
     category_add_project: Option<String>,
     category_name: String,
+    category_renaming: Option<String>,
     filter: String,
     project_sort: ProjectSort,
     list_view: bool,
@@ -199,162 +209,55 @@ fn button_slot([x, y, w, h]: [f32; 4]) -> [f32; 4] {
     let sh = h / BUTTON_SCALE;
     [x - (sw - w) / 2., y - (sh - h) / 2., sw, sh]
 }
-// Shared compact search control, matching the Projects toolbar.
-fn search_field(
-    ui: &mut Ui,
-    value: &mut String,
-    hint: &str,
-    width: f32,
-    theme: &Theme,
-    scale: f32,
-) -> Response {
-    let height = 32. * scale;
-    let (rect, slot) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-    ui.painter()
-        .rect_filled(rect, BUTTON_RADIUS, color(theme.card));
-    let has_text = !value.is_empty();
-    let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
-    let font = FontId::proportional(COMPACT_BUTTON_FONT_SIZE * scale);
-    // Use one stable reference for input and hint so typing descenders does not
-    // move the baseline. Caret geometry follows the same shifted row.
-    let reference = ui
-        .painter()
-        .layout_no_wrap("Hg".into(), font.clone(), color(theme.text));
-    let offset = reference.rect.center().y - reference.mesh_bounds.center().y;
-    let align_input = |mut galley: std::sync::Arc<egui::Galley>| {
-        let adjusted = std::sync::Arc::make_mut(&mut galley);
-        for row in &mut adjusted.rows {
-            row.pos.y += offset;
-        }
-        adjusted.mesh_bounds = adjusted.mesh_bounds.translate(vec2(0., offset));
-        galley
-    };
-    let hint = align_input(ui.painter().layout_no_wrap(
-        hint.into(),
-        font.clone(),
-        color(theme.muted),
-    ));
-    let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, _width: f32| {
-        align_input(ui.painter().layout_no_wrap(
-            text.as_str().into(),
-            font.clone(),
-            color(theme.text),
-        ))
-    };
-    let input_rect = Rect::from_min_max(
-        rect.min + vec2(34., 3.) * scale,
-        rect.max - vec2(if has_text { 30. } else { 8. }, 3.) * scale,
-    );
-    let mut response = child.put(
-        input_rect,
-        TextEdit::singleline(value)
-            .id(slot.id.with("input"))
-            .hint_text(hint)
-            .font(font.clone())
-            .layouter(&mut layouter)
-            .text_color(color(theme.text))
-            .vertical_align(Align::Center)
-            .margin(Vec2::ZERO)
-            .frame(false),
-    );
-    // Paint the frame behind the text; the interior stays transparent.
-    ui.painter().rect_stroke(
-        rect,
-        BUTTON_RADIUS,
-        Stroke::new(
-            1.,
-            color(if response.has_focus() {
-                theme.accent
-            } else {
-                theme.border
-            }),
-        ),
-        StrokeKind::Inside,
-    );
-    let canvas = Canvas {
-        origin: rect.min,
-        width: width / scale,
-        height: 32.,
-        sx: scale,
-        sy: scale,
-        theme: theme.clone(),
-    };
-    canvas.icon(ui, Icon::Search, 12., 8., 16., theme.muted);
-    if has_text {
-        let clear = ui
-            .interact(
-                Rect::from_min_max(
-                    pos2(rect.right() - 29. * scale, rect.top() + 3. * scale),
-                    rect.max - vec2(3., 3.) * scale,
-                ),
-                slot.id.with("clear"),
-                Sense::click(),
-            )
-            .on_hover_cursor(CursorIcon::PointingHand)
-            .on_hover_text("Clear search");
-        clear.widget_info(|| {
-            WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), "Clear search")
-        });
-        ui.painter().text(
-            clear.rect.center() - vec2(0., scale),
-            Align2::CENTER_CENTER,
-            "×",
-            FontId::proportional(20. * scale),
-            color(if clear.hovered() {
-                theme.text
-            } else {
-                theme.muted
-            }),
-        );
-        if clear.clicked() {
-            value.clear();
-            response.mark_changed();
-            response.request_focus();
-        }
-    }
-    response
-}
 fn highlighted_panel(theme: &Theme) -> Frame {
     Frame::new()
-        .fill(color(theme.card))
+        .fill(color(theme.tile()))
         .stroke(Stroke::new(1.5, color(theme.accent)))
-        .corner_radius(6.)
+        .corner_radius(CARD_RADIUS)
         .inner_margin(22)
 }
 
-fn menu_frame(theme: &Theme) -> Frame {
-    Frame::popup(&Style {
-        visuals: theme.visuals(),
-        ..Default::default()
-    })
-    .inner_margin(Margin::same(8))
-}
-fn style_menu(ui: &mut Ui, theme: &Theme) {
-    style_menu_settings(ui.style_mut(), theme);
-}
-fn style_menu_settings(style: &mut Style, theme: &Theme) {
-    style.override_font_id = Some(FontId::proportional(COMPACT_BUTTON_FONT_SIZE));
-    style.spacing.menu_margin = Margin::same(8);
-    style.spacing.button_padding = vec2(10., 5.);
-    style.spacing.item_spacing = vec2(8., 4.);
-    style.spacing.interact_size.y = 32.;
-    style.visuals.button_frame = true;
-    style.visuals.override_text_color = None;
-    style.visuals.selection.bg_fill = color(theme.accent);
-    style.visuals.selection.stroke.color = color(theme.on_accent);
-    let widgets = &mut style.visuals.widgets;
-    widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
-    widgets.inactive.bg_stroke = Stroke::NONE;
-    widgets.inactive.fg_stroke.color = color(theme.text);
-    widgets.inactive.corner_radius = CornerRadius::same(5);
-    for w in [&mut widgets.hovered, &mut widgets.active, &mut widgets.open] {
-        w.weak_bg_fill = color(theme.accent);
-        w.bg_fill = color(theme.accent);
-        w.fg_stroke.color = color(theme.on_accent);
-        w.bg_stroke = Stroke::NONE;
-        w.corner_radius = CornerRadius::same(5);
-        w.expansion = 0.;
+pub(crate) const CARD_RADIUS: f32 = 10.;
+/// Surface of every card, on pages and in dialogs. It has no border and gets slightly brighter
+/// while hovered. An available update keeps its gold edge.
+fn paint_card(ui: &Ui, theme: &Theme, rect: Rect, radius: f32, hovered: bool, update: bool) {
+    let painter = ui.painter();
+    painter.rect_filled(rect, radius, card_fill(theme, hovered));
+    if update {
+        let gold = color(theme.warning);
+        painter.rect_filled(rect, radius, gold.gamma_multiply(0.07));
+        painter.rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1., gold.gamma_multiply(0.45)),
+            StrokeKind::Inside,
+        );
     }
+}
+fn card_fill(theme: &Theme, hovered: bool) -> Color32 {
+    let fill = theme.tile();
+    color(if hovered { card_hover_fill(fill) } else { fill })
+}
+/// `paint_card` for content that sizes its own card.
+fn card_frame(theme: &Theme) -> Frame {
+    Frame::new()
+        .fill(color(theme.tile()))
+        .stroke(Stroke::new(1., color(theme.tile())))
+        .corner_radius(CARD_RADIUS)
+}
+/// A `card_frame` that gets brighter while hovered. Its size is known only after the content
+/// is laid out, so the surface is filled in afterwards.
+fn hover_card(ui: &mut Ui, theme: &Theme, body: impl FnOnce(&mut Ui)) {
+    let surface = ui.painter().add(Shape::Noop);
+    let card = card_frame(theme)
+        .fill(Color32::TRANSPARENT)
+        .stroke(Stroke::new(1., Color32::TRANSPARENT))
+        .show(ui, body);
+    let rect = card.response.rect;
+    let hovered = ui.is_enabled() && ui.rect_contains_pointer(rect);
+    let fill = card_fill(theme, hovered);
+    ui.painter()
+        .set(surface, Shape::rect_filled(rect, CARD_RADIUS, fill));
 }
 
 impl Workspace {
@@ -387,11 +290,11 @@ impl Workspace {
         c.fill(
             ui,
             r,
-            if launch.hovered() || menu.hovered() {
-                t.launch_hover
-            } else {
-                t.launch_background
-            },
+            match buttons::state(&launch) {
+                buttons::ButtonState::Default => buttons::state(&menu),
+                state => state,
+            }
+            .fill_with(t.launch_background, t.launch_hover),
             BUTTON_RADIUS,
         );
         c.line(
@@ -443,53 +346,50 @@ impl Workspace {
             launch.on_hover_text(format!("Open Unreal Editor\n{}", self.engines[i].path));
         }
         let previous_launch = self.launch_path.clone();
-        egui::Popup::menu(&menu)
-            .frame(menu_frame(&self.theme))
-            .show(|ui| {
-                style_menu(ui, &self.theme);
-                ui.set_min_width(260.);
-                if ui
-                    .selectable_label(
-                        self.launch_path.is_none(),
-                        "Always use latest installed engine",
-                    )
-                    .clone()
-                    .on_hover_cursor(CursorIcon::PointingHand)
-                    .clicked()
+        menu::button(&self.theme, &menu).show(|ui| {
+            ui.set_min_width(260.);
+            if buttons::selectable(
+                ui,
+                self.launch_path.is_none(),
+                "Always use latest installed engine",
+            )
+            .clone()
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .clicked()
+            {
+                self.launch_path = None;
+                self.prefs.default_engine.clear();
+                self.persist();
+                ui.close();
+            }
+            ui.separator();
+            for e in &self.engines {
+                if buttons::selectable(
+                    ui,
+                    self.launch_path.as_deref() == Some(&e.path),
+                    format!("Unreal Engine {}", e.version),
+                )
+                .on_hover_text(&e.path)
+                .clone()
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .clicked()
                 {
-                    self.launch_path = None;
-                    self.prefs.default_engine.clear();
-                    self.persist();
+                    self.launch_path = Some(e.path.clone());
+                    self.prefs.default_engine = e.path.clone();
                     ui.close();
                 }
-                ui.separator();
-                for e in &self.engines {
-                    if ui
-                        .selectable_label(
-                            self.launch_path.as_deref() == Some(&e.path),
-                            format!("Unreal Engine {}", e.version),
-                        )
-                        .on_hover_text(&e.path)
-                        .clone()
-                        .on_hover_cursor(CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        self.launch_path = Some(e.path.clone());
-                        self.prefs.default_engine = e.path.clone();
-                        ui.close();
-                    }
-                }
-                ui.separator();
-                if ui
-                    .add(buttons::secondary_button("Install engine…"))
-                    .clone()
-                    .on_hover_cursor(CursorIcon::PointingHand)
-                    .clicked()
-                {
-                    self.page = Page::Engines;
-                    ui.close();
-                }
-            });
+            }
+            ui.separator();
+            if ui
+                .add(buttons::secondary_button("Install engine…"))
+                .clone()
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .clicked()
+            {
+                self.page = Page::Engines;
+                ui.close();
+            }
+        });
         if previous_launch != self.launch_path {
             self.persist();
         }
@@ -511,9 +411,10 @@ impl Workspace {
                         .unwrap()
                         .insert(0, name.into());
                 } else {
-                    fonts
-                        .families
-                        .insert(FontFamily::Name(name.into()), vec![name.into()]);
+                    // Symbols missing from this font come from the regular fonts.
+                    let mut family = vec![name.into()];
+                    family.extend(fonts.families[&FontFamily::Proportional].iter().cloned());
+                    fonts.families.insert(FontFamily::Name(name.into()), family);
                 }
             }
         }
@@ -589,6 +490,7 @@ impl Workspace {
             category_manager: false,
             category_add_project: None,
             category_name: String::new(),
+            category_renaming: None,
             filter: if startup_view.project_engine.is_empty() {
                 "All versions".into()
             } else {
@@ -1060,9 +962,6 @@ impl Workspace {
                 continue;
             }
             let active = self.page == page;
-            if active {
-                c.fill(ui, [10., y, side - 20., 48.], SIDEBAR_HIGHLIGHT, 7.);
-            }
             let r = ui
                 .interact(
                     c.rect([10., y, side - 20., 48.]),
@@ -1070,16 +969,14 @@ impl Workspace {
                     Sense::click(),
                 )
                 .on_hover_cursor(CursorIcon::PointingHand);
-            if r.hovered() && !active {
-                c.fill(ui, [10., y, side - 20., 48.], SIDEBAR_HIGHLIGHT, 7.);
-            }
+            c.sidebar_fill(ui, [10., y, side - 20., 48.], &r, active);
             c.icon(
                 ui,
                 icon,
                 34.,
                 y + 13.,
                 24.,
-                if active || r.hovered() {
+                if active {
                     SIDEBAR_ON_HIGHLIGHT
                 } else {
                     self.theme.muted
@@ -1096,7 +993,7 @@ impl Workspace {
                 label,
                 if page == Page::FreeOffers { 15. } else { 16. },
                 false,
-                if active || r.hovered() {
+                if active {
                     SIDEBAR_ON_HIGHLIGHT
                 } else {
                     self.theme.muted
@@ -1112,7 +1009,7 @@ impl Workspace {
                         &countdown,
                         11.,
                         false,
-                        if active || r.hovered() {
+                        if active {
                             SIDEBAR_ON_HIGHLIGHT
                         } else {
                             self.theme.muted
@@ -1128,7 +1025,7 @@ impl Workspace {
                 _ => None,
             };
             if let Some(update_hint) = update_hint {
-                let badge_color = if active || r.hovered() {
+                let badge_color = if active {
                     SIDEBAR_ON_HIGHLIGHT
                 } else {
                     self.theme.warning
@@ -1163,10 +1060,7 @@ impl Workspace {
             {
                 let rect = c.rect([200., y + 14., 20., 20.]);
                 let mut indicator = ui.new_child(UiBuilder::new().max_rect(rect));
-                indicator.put(
-                    rect,
-                    loading::sidebar_spinner(&self.theme, active || r.hovered()),
-                );
+                indicator.put(rect, loading::sidebar_spinner(&self.theme, active));
                 ui.ctx().request_repaint();
             }
             if r.clone()
@@ -1225,18 +1119,13 @@ impl Workspace {
                 Sense::click(),
             )
             .on_hover_cursor(CursorIcon::PointingHand);
-        c.icon(
+        c.sidebar_fill(
             ui,
-            Icon::User,
-            36.,
-            c.height - 53.,
-            24.,
-            if account_response.hovered() {
-                [255, 255, 255]
-            } else {
-                self.theme.muted
-            },
+            [10., c.height - 67., side - 20., 55.],
+            &account_response,
+            false,
         );
+        c.icon(ui, Icon::User, 36., c.height - 53., 24., self.theme.muted);
         c.text(
             ui,
             83.,
@@ -1250,55 +1139,37 @@ impl Workspace {
             },
             15.,
             false,
-            if account_response.hovered() {
-                [255, 255, 255]
-            } else {
-                self.theme.muted
-            },
+            self.theme.muted,
             Align2::LEFT_CENTER,
         );
-        c.icon(
-            ui,
-            Icon::Down,
-            207.,
-            c.height - 46.,
-            10.,
-            if account_response.hovered() {
-                [255, 255, 255]
-            } else {
-                self.theme.muted
-            },
-        );
-        Popup::menu(&account_response)
-            .frame(menu_frame(&self.theme))
-            .show(|ui| {
-                style_menu(ui, &self.theme);
-                ui.set_min_width(170.);
-                if self.session.is_some() {
-                    if ui
-                        .add_enabled(
-                            self.pending.is_none() && !self.transfer.preparing(),
-                            buttons::secondary_button("Sign Out"),
-                        )
-                        .clone()
-                        .on_hover_cursor(CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        self.sign_out_account();
-                        ui.close();
-                    }
-                } else if ui
-                    .add(buttons::secondary_button("Sign in to Epic"))
+        c.icon(ui, Icon::Down, 207., c.height - 46., 10., self.theme.muted);
+        menu::button(&self.theme, &account_response).show(|ui| {
+            ui.set_min_width(170.);
+            if self.session.is_some() {
+                if ui
+                    .add_enabled(
+                        self.pending.is_none() && !self.transfer.preparing(),
+                        buttons::secondary_button("Sign Out"),
+                    )
                     .clone()
                     .on_hover_cursor(CursorIcon::PointingHand)
                     .clicked()
                 {
-                    self.plugin_engine = None;
-                    self.page = Page::Settings;
-                    self.login = true;
+                    self.sign_out_account();
                     ui.close();
                 }
-            });
+            } else if ui
+                .add(buttons::secondary_button("Sign in to Epic"))
+                .clone()
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .clicked()
+            {
+                self.plugin_engine = None;
+                self.page = Page::Settings;
+                self.login = true;
+                ui.close();
+            }
+        });
         // Native window controls. The unused top strip acts as a drag region.
         let drag = ui.interact(
             c.rect([245., 0., c.width - 346., 24.]),
@@ -1474,7 +1345,7 @@ impl Workspace {
                 self.workspace_body(ui, &c, ctx);
             }
             Page::Projects => {
-                self.project_section(ui, &c, ctx, header.divider_y);
+                self.project_section(ui, &c, ctx, header.divider_y + FILTER_ROW_GAP);
             }
             Page::Library => self.library_page(ui, &c),
             Page::FreeOffers => self.free_offers_page(ui, &c),
@@ -1547,21 +1418,7 @@ impl Workspace {
                     .truncate(),
                 )
                 .on_hover_text(&detail);
-                if let Some(value) = progress {
-                    ui.add(
-                        ProgressBar::new(value)
-                            .desired_width(rect.width())
-                            .desired_height(5.),
-                    );
-                } else {
-                    indeterminate_progress(
-                        ui,
-                        rect.width(),
-                        5.,
-                        self.theme.accent,
-                        self.theme.border,
-                    );
-                }
+                engine_activity::bar(ui, &self.theme, progress);
             });
             if ui
                 .interact(rect, Id::new("footer-transfer-progress"), Sense::click())
@@ -1734,7 +1591,8 @@ impl Workspace {
         }
     }
     fn workspace_body(&mut self, ui: &mut Ui, c: &Canvas, ctx: &Context) {
-        let columns = card_columns(c.width - 297., ENGINE_CARD_WIDTH, ENGINE_CARD_GAP);
+        let card_width = engine_card_width(c.width - 297.);
+        let columns = card_columns(c.width - 297., card_width, ENGINE_CARD_GAP);
         let top = PageHeaderLayout::new().divider_y + 1.;
         let preview = self.engine_preview().cloned();
         let preview_is_update = preview
@@ -1784,7 +1642,7 @@ impl Workspace {
                                     if preview_is_update {
                                         self.choose_install(release.clone(), ctx.clone());
                                     } else {
-                                        selected_draft = Some(self.add_preview_card(&release.app));
+                                        selected_draft = Some(self.add_engine_draft(&release.app));
                                     }
                                 }
                                 Some(engine_preview::Action::ReleaseNotes) => {
@@ -1800,7 +1658,7 @@ impl Workspace {
                     }
                     local.origin.y += banner_space;
                     let compact_preview = preview.as_ref().filter(|_| dismissed);
-                    let divider = self.engine_section(
+                    let projects_top = self.engine_section(
                         ui,
                         &local,
                         c.height < 800.,
@@ -1813,7 +1671,7 @@ impl Workspace {
                     let extra = (rows - 1) as f32 * (ENGINE_CARD_HEIGHT + ENGINE_CARD_GAP);
                     ui.set_min_height(viewport.height() + extra + banner_space);
                     local.height += extra;
-                    self.project_section(ui, &local, ctx, divider);
+                    self.project_section(ui, &local, ctx, projects_top);
                     if DragAndDrop::payload::<engine_order::EngineCardDrag>(ui.ctx()).is_some() {
                         if let Some(pointer) = ui
                             .ctx()
@@ -1838,7 +1696,7 @@ impl Workspace {
         });
         engine_order::paint_drag_label(ctx, &self.engines, &self.theme);
     }
-    fn add_preview_card(&mut self, app: &str) -> usize {
+    fn add_engine_draft(&mut self, app: &str) -> usize {
         if let Some(index) = self
             .prefs
             .pending_engines
@@ -1872,7 +1730,8 @@ impl Workspace {
             theme: c.theme.clone(),
         };
         let c = &local;
-        let columns = card_columns(c.width - 297., ENGINE_CARD_WIDTH, ENGINE_CARD_GAP);
+        let card_width = engine_card_width(c.width - 297.);
+        let columns = card_columns(c.width - 297., card_width, ENGINE_CARD_GAP);
         c.icon(ui, Icon::Chip, 271., 132., 24., self.theme.muted);
         let storage_right = self.engine_storage_badge(ui, c, 472.);
         c.text(
@@ -1897,7 +1756,7 @@ impl Workspace {
                 if update {
                     self.choose_install(release.clone(), ui.ctx().clone());
                 } else {
-                    selected_draft = Some(self.add_preview_card(&release.app));
+                    selected_draft = Some(self.add_engine_draft(&release.app));
                 }
             }
         }
@@ -1915,40 +1774,34 @@ impl Workspace {
         let rows = (self.engines.len() + self.prefs.pending_engines.len())
             .div_ceil(columns)
             .max(1);
-        let divider = ENGINE_CARDS_TOP + rows as f32 * (ENGINE_CARD_HEIGHT + ENGINE_CARD_GAP)
+        let end = ENGINE_CARDS_TOP + rows as f32 * (ENGINE_CARD_HEIGHT + ENGINE_CARD_GAP)
             - ENGINE_CARD_GAP
             + if short { 12. } else { 24. };
-        c.line(
-            ui,
-            [271., divider],
-            [c.width - 26., divider],
-            self.theme.border,
-        );
         if self.engines.is_empty() && self.prefs.pending_engines.is_empty() {
             c.text(
                 ui,
-                271.,
+                (271. + c.width - 26.) / 2.,
                 214.,
                 "No installed engines found",
                 21.,
                 true,
                 self.theme.text,
-                Align2::LEFT_CENTER,
+                Align2::CENTER_CENTER,
             );
             c.text(
                 ui,
-                271.,
+                (271. + c.width - 26.) / 2.,
                 249.,
                 "Locate an engine installation, or view available releases.",
                 16.,
                 false,
                 self.theme.muted,
-                Align2::LEFT_CENTER,
+                Align2::CENTER_CENTER,
             );
             if c.button(
                 ui,
                 "addexisting",
-                [271., 263., 300., 40.],
+                [(271. + c.width - 26.) / 2. - 150., 263., 300., 40.],
                 "Locate an installed engine",
                 Some(Icon::Folder),
                 false,
@@ -1967,9 +1820,9 @@ impl Workspace {
                     break;
                 }
                 let card = [
-                    271. + slot as f32 * (ENGINE_CARD_WIDTH + ENGINE_CARD_GAP),
+                    271. + slot as f32 * (card_width + ENGINE_CARD_GAP),
                     ENGINE_CARDS_TOP + row as f32 * (ENGINE_CARD_HEIGHT + ENGINE_CARD_GAP),
-                    ENGINE_CARD_WIDTH,
+                    card_width,
                     ENGINE_CARD_HEIGHT,
                 ];
                 if selected_draft == Some(draft) {
@@ -1983,18 +1836,18 @@ impl Workspace {
                 c,
                 i,
                 [
-                    271. + slot as f32 * (ENGINE_CARD_WIDTH + ENGINE_CARD_GAP),
+                    271. + slot as f32 * (card_width + ENGINE_CARD_GAP),
                     ENGINE_CARDS_TOP + row as f32 * (ENGINE_CARD_HEIGHT + ENGINE_CARD_GAP),
-                    ENGINE_CARD_WIDTH,
+                    card_width,
                     ENGINE_CARD_HEIGHT,
                 ],
             );
         }
-        divider + offset
+        end + offset
     }
     fn project_toolbar(&mut self, ui: &mut Ui, c: &Canvas, right: f32, top: f32, compact: bool) {
         let search_w = if compact { 145. } else { 258. };
-        let filter_w = if compact { 110. } else { 130. };
+        let filter_w = if compact { 126. } else { 130. };
         let sort_w = 170.;
         let list = right - 32.;
         let grid = list - 40.;
@@ -2003,14 +1856,13 @@ impl Workspace {
         let search = filter - 8. - search_w;
         let refresh_rect = [search - 40., top, 32., 32.];
         let manage_w = if compact { 32. } else { 152. };
-        if c.button(
-            ui,
-            ("manage-project-categories", compact),
-            button_slot([refresh_rect[0] - manage_w - 8., top, manage_w, 32.]),
-            if compact { "" } else { "Manage categories" },
-            if compact { Some(Icon::Folder) } else { None },
-            false,
-        ) {
+        let manage_id = ("manage-project-categories", compact);
+        let manage_slot = button_slot([refresh_rect[0] - manage_w - 8., top, manage_w, 32.]);
+        if if compact {
+            c.icon_button(ui, manage_id, manage_slot, Icon::Folder, false)
+        } else {
+            c.button(ui, manage_id, manage_slot, "Manage categories", None, false)
+        } {
             self.category_manager = true;
         }
         ui.interact(
@@ -2043,13 +1895,12 @@ impl Workspace {
         ui.scope_builder(
             UiBuilder::new().max_rect(c.rect([search, top, search_w, 32.])),
             |ui| {
-                if search_field(
+                if field::search(
                     ui,
                     &mut self.search,
                     "Search projects…",
                     search_w * c.sx,
                     &self.theme,
-                    c.scale(),
                 )
                 .changed()
                 {
@@ -2161,25 +2012,27 @@ impl Workspace {
             self.list_view = true;
         }
     }
-    fn project_section(&mut self, ui: &mut Ui, c: &Canvas, ctx: &Context, divider_y: f32) {
-        let y = divider_y + FILTER_DIVIDER_GAP;
-        let wrap = c.width < 1320.;
+    fn project_section(&mut self, ui: &mut Ui, c: &Canvas, ctx: &Context, top: f32) {
+        let y = top + page_bar::PADDING.y;
+        let wrap = c.width < 1352.;
         let extra = if wrap {
             FILTER_ROW_HEIGHT + FILTER_ROW_GAP
         } else {
             0.
         };
         let bottom = c.height - 50.;
-        let categories_y = y + FILTER_ROW_HEIGHT + FILTER_ROW_GAP + extra;
+        let bar_height = page_bar::height(wrap);
+        c.card(ui, [271., top, c.width - 26. - 271., bar_height], false);
+        let categories_y = top + bar_height + FILTER_ROW_GAP;
         let content_top = categories_y + FILTER_ROW_HEIGHT + FILTER_ROW_GAP;
         let track_x = c.width - 26. - scrollbar::MARGIN - scrollbar::WIDTH;
         let grid_width = track_x - scrollbar::GRID_MARGIN - 271.;
         let (columns, card_width) =
             card_grid_metrics(grid_width, PROJECT_CARD_WIDTH, PROJECT_CARD_GAP);
         let card_height = card_width - 2. + 64.;
-        c.text(
+        c.centered_text(
             ui,
-            271.,
+            271. + page_bar::PADDING.x,
             y + FILTER_ROW_HEIGHT / 2.,
             &format!(
                 "Projects ({})",
@@ -2188,15 +2041,14 @@ impl Workspace {
                     .filter(|p| self.project_visible(&p.path))
                     .count()
             ),
-            23.,
-            true,
+            FontId::new(23. * c.scale(), FontFamily::Name("semibold".into())),
             self.theme.text,
             Align2::LEFT_CENTER,
         );
         self.project_toolbar(
             ui,
             c,
-            c.width - 26.,
+            c.width - 26. - page_bar::PADDING.x,
             y + extra + (FILTER_ROW_HEIGHT - 32.) / 2.,
             wrap,
         );
@@ -2237,41 +2089,33 @@ impl Workspace {
             (bottom - content_top).max(1.),
         ]);
         if indices.is_empty() {
-            let empty_y = (content_top + (bottom - content_top) / 2. - 48.).max(content_top + 16.);
-            c.text(
-                ui,
-                (271. + c.width - 26.) / 2.,
-                empty_y,
-                if self.projects.is_empty() {
-                    "Find your Unreal projects"
-                } else {
-                    "No matching projects"
-                },
-                27.,
-                true,
-                self.theme.text,
-                Align2::CENTER_CENTER,
-            );
-            c.text(
-                ui,
-                (271. + c.width - 26.) / 2.,
-                empty_y + 42.,
-                if self.projects.is_empty() {
-                    "Add a folder with one or many projects. Subfolders are included."
-                } else {
-                    "Try another search, engine version or category."
-                },
-                17.,
-                false,
-                self.theme.muted,
-                Align2::CENTER_CENTER,
-            );
+            let (title, detail) = if self.projects.is_empty() {
+                (
+                    "Find your Unreal projects",
+                    "Add a folder with one or many projects. Subfolders are included.",
+                )
+            } else {
+                (
+                    "No matching projects",
+                    "Try another search, engine version or category.",
+                )
+            };
+            // The two buttons below the message count towards its height.
+            let buttons_height = if self.projects.is_empty() { 52. } else { 0. };
+            let area = c.rect([
+                271.,
+                content_top,
+                c.width - 297.,
+                (bottom - content_top - buttons_height).max(1.),
+            ]);
+            let text_bottom = empty::paint_page(ui, &self.theme, area, title, detail);
+            let buttons_y = (text_bottom - c.origin.y) / c.sy + 20.;
             if self.projects.is_empty() {
                 let center = (271. + c.width - 26.) / 2.;
                 if c.button(
                     ui,
                     "empty-find-projects",
-                    [center - 166., empty_y + 76., 156., 32.],
+                    [center - 166., buttons_y, 156., 32.],
                     "Find projects",
                     Some(Icon::Search),
                     true,
@@ -2281,7 +2125,7 @@ impl Workspace {
                 if c.button(
                     ui,
                     "empty-project-folders",
-                    [center + 6., empty_y + 76., 160., 32.],
+                    [center + 6., buttons_y, 160., 32.],
                     "Add project folder",
                     Some(Icon::Folder),
                     false,
@@ -2396,17 +2240,16 @@ impl Workspace {
                 continue;
             }
             if self.list_view {
-                c.boxed(
+                let row_width = (content.right() - c.point(x, cy).x) / c.sx;
+                let row_rect = [x, cy, row_width, 74.];
+                c.card(
                     &child,
-                    [x, cy, c.width - 314., 74.],
-                    self.theme.card,
-                    self.theme.border,
-                    5.,
-                    1.,
+                    row_rect,
+                    child.rect_contains_pointer(c.rect(row_rect)),
                 );
                 let row = child
                     .interact(
-                        c.rect([x, cy, c.width - 314., 74.]),
+                        c.rect(row_rect),
                         Id::new(("project-list", index)),
                         Sense::click(),
                     )
@@ -2422,9 +2265,7 @@ impl Workspace {
                 if row.double_clicked() {
                     self.open_project(index);
                 }
-                Popup::context_menu(&row)
-                    .frame(menu_frame(&self.theme))
-                    .show(|ui| self.project_options(ui, index));
+                menu::context(&self.theme, &row).show(|ui| self.project_options(ui, index));
                 let image = c.rect([x + 9., cy + 9., 56., 56.]);
                 if let Some(tex) = p.artwork.as_ref().and_then(|a| self.textures.get(a)) {
                     let size = tex.size_vec2();
@@ -2457,7 +2298,7 @@ impl Workspace {
                         self.theme.muted,
                     );
                 }
-                let button_x = c.width - 43. - 14. - 128.;
+                let button_x = x + row_width - 14. - 128.;
                 let version_x = button_x - 18.;
                 let title_clip = c.rect([x + 80., cy, (version_x - 90. - x - 80.).max(0.), 74.]);
                 child
@@ -2580,55 +2421,147 @@ impl Workspace {
             c.width - 318.,
             (c.height - header_y - 101.).max(100.),
         ]);
-        ui.scope_builder(UiBuilder::new().max_rect(area),|ui|{AppScrollArea::vertical(&self.theme).id_salt("release-scroll").show(ui,|ui|{
-            for r in self.snapshot.releases.clone(){
-                let (rect,_)=ui.allocate_exact_size(vec2(area.width()-15.,65.*c.sy),Sense::hover());
-                let p=ui.painter().clone();
-                if ui.rect_contains_pointer(rect) {
-                    p.rect_filled(rect, 0., table_row_hover_color(&self.theme));
-                }
-                let font=FontId::proportional(15.*c.scale());let v=r.version_label();
-                p.text(rect.left_center()+vec2(10.*c.sx,0.),Align2::LEFT_CENTER,&v,FontId::new(19.*c.scale(),FontFamily::Name("semibold".into())),color(self.theme.text));
-                let build = r.build.as_deref().unwrap_or(if self.snapshot.authenticated {
-                    "Epic did not return build details"
-                } else {
-                    "Sign in to resolve hotfix version"
-                });
-                let build_rect = Rect::from_min_max(pos2(c.point(480., 0.).x, rect.top()), pos2(c.point(c.width - 356., 0.).x, rect.bottom()));
-                let mut build_ui = ui.new_child(UiBuilder::new().max_rect(build_rect).layout(Layout::left_to_right(Align::Center)));
-                build_ui.add(Label::new(RichText::new(build).font(font.clone()).color(color(self.theme.muted))).truncate()).on_hover_text(build);
-                let installed=self.engines.iter().find(|e|EngineVersion::parse(&e.version).zip(EngineVersion::parse(&r.app)).is_some_and(|(a,b)|a.major==b.major&&a.minor==b.minor));
-                let already_installed = self.release_is_installed(&r);
-                let preview_branch_installed = transfers::preview_branch_installed(&r, &self.engines);
-                let preview_update = !already_installed && self.updates_installed_preview(&r);
-                let (label, tint) = match installed {
-                    _ if preview_update => ("Update available", self.theme.warning),
-                    _ if preview_branch_installed && !already_installed => ("Installed branch", self.theme.muted),
-                    _ if r.preview && !already_installed => ("Preview available", self.theme.warning),
-                    Some(e) if r.version.as_ref() > EngineVersion::parse(&e.version).as_ref() => {
-                        ("Update available", self.theme.warning)
+        ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
+            AppScrollArea::vertical(&self.theme)
+                .id_salt("release-scroll")
+                .show(ui, |ui| {
+                    for r in self.snapshot.releases.clone() {
+                        let (rect, _) = ui.allocate_exact_size(
+                            vec2(area.width() - 15., 65. * c.sy),
+                            Sense::hover(),
+                        );
+                        let p = ui.painter().clone();
+                        if ui.rect_contains_pointer(rect) {
+                            p.rect_filled(rect, 0., table_row_hover_color(&self.theme));
+                        }
+                        let font = FontId::proportional(15. * c.scale());
+                        let v = r.version_label();
+                        p.text(
+                            rect.left_center() + vec2(10. * c.sx, 0.),
+                            Align2::LEFT_CENTER,
+                            &v,
+                            FontId::new(19. * c.scale(), FontFamily::Name("semibold".into())),
+                            color(self.theme.text),
+                        );
+                        let build = r
+                            .build
+                            .as_deref()
+                            .unwrap_or(if self.snapshot.authenticated {
+                                "Epic did not return build details"
+                            } else {
+                                "Sign in to resolve hotfix version"
+                            });
+                        let build_rect = Rect::from_min_max(
+                            pos2(c.point(480., 0.).x, rect.top()),
+                            pos2(c.point(c.width - 356., 0.).x, rect.bottom()),
+                        );
+                        let mut build_ui = ui.new_child(
+                            UiBuilder::new()
+                                .max_rect(build_rect)
+                                .layout(Layout::left_to_right(Align::Center)),
+                        );
+                        build_ui
+                            .add(
+                                Label::new(
+                                    RichText::new(build)
+                                        .font(font.clone())
+                                        .color(color(self.theme.muted)),
+                                )
+                                .truncate(),
+                            )
+                            .on_hover_text(build);
+                        let installed = self.engines.iter().find(|e| {
+                            EngineVersion::parse(&e.version)
+                                .zip(EngineVersion::parse(&r.app))
+                                .is_some_and(|(a, b)| a.major == b.major && a.minor == b.minor)
+                        });
+                        let already_installed = self.release_is_installed(&r);
+                        let preview_branch_installed =
+                            transfers::preview_branch_installed(&r, &self.engines);
+                        let preview_update =
+                            !already_installed && self.updates_installed_preview(&r);
+                        let active = self.release_operation(&r.app);
+                        let active_label = active
+                            .as_ref()
+                            .map(|(kind, progress)| engine_activity::status(*kind, progress));
+                        let (label, tint) = match installed {
+                            _ if active_label.is_some() => {
+                                (active_label.as_deref().unwrap_or_default(), self.theme.text)
+                            }
+                            _ if preview_update => ("Update available", self.theme.warning),
+                            _ if preview_branch_installed && !already_installed => {
+                                ("Installed branch", self.theme.muted)
+                            }
+                            _ if r.preview && !already_installed => {
+                                ("Preview available", self.theme.warning)
+                            }
+                            Some(e)
+                                if r.version.as_ref()
+                                    > EngineVersion::parse(&e.version).as_ref() =>
+                            {
+                                ("Update available", self.theme.warning)
+                            }
+                            Some(_) => ("Installed", self.theme.success),
+                            None if r.build.is_some() => ("Available", self.theme.muted),
+                            None => ("Catalog only", self.theme.muted),
+                        };
+                        p.text(
+                            pos2(c.point(c.width - 340., 0.).x, rect.center().y),
+                            Align2::LEFT_CENTER,
+                            label,
+                            font,
+                            color(tint),
+                        );
+                        let b = Rect::from_min_size(
+                            pos2(
+                                rect.right() - 142. * c.sx,
+                                rect.center().y - COMPACT_BUTTON_HEIGHT * c.sy / 2.,
+                            ),
+                            vec2(130. * c.sx, COMPACT_BUTTON_HEIGHT * c.sy),
+                        );
+                        let response = ui
+                            .scope_builder(
+                                UiBuilder::new()
+                                    .max_rect(b)
+                                    .layout(Layout::top_down(Align::Center)),
+                                |ui| {
+                                    let (enabled, action) = if active.is_some() {
+                                        (true, "Details")
+                                    } else if already_installed
+                                        || (preview_branch_installed && !preview_update)
+                                    {
+                                        (false, "Installed")
+                                    } else if preview_update {
+                                        (true, "Update")
+                                    } else {
+                                        (true, "Install engine")
+                                    };
+                                    ui.add_enabled(
+                                        enabled,
+                                        buttons::secondary_button(action).min_size(b.size()),
+                                    )
+                                },
+                            )
+                            .inner;
+                        if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                            if active.is_some() {
+                                self.page = Page::Downloads;
+                            } else {
+                                self.choose_install(r, ctx.clone());
+                            }
+                        }
+                        ui.add_space(5. * c.sy);
                     }
-                    Some(_) => ("Installed", self.theme.success),
-                    None if r.build.is_some() => ("Available", self.theme.muted),
-                    None => ("Catalog only", self.theme.muted),
-                };
-                p.text(pos2(c.point(c.width - 340., 0.).x, rect.center().y), Align2::LEFT_CENTER, label, font, color(tint));
-                let b=Rect::from_min_size(pos2(rect.right()-142.*c.sx, rect.center().y-COMPACT_BUTTON_HEIGHT*c.sy/2.),vec2(130.*c.sx,COMPACT_BUTTON_HEIGHT*c.sy));
-                let response = ui.scope_builder(UiBuilder::new().max_rect(b), |ui| {
-                    let (enabled, action) = if already_installed || (preview_branch_installed && !preview_update) {
-                        (false, "Installed")
-                    } else if preview_update {
-                        (true, "Update")
-                    } else {
-                        (true, "Install engine")
-                    };
-                    ui.add_enabled(enabled, buttons::secondary_button(action).min_size(b.size()))
-                }).inner;
-                if response.on_hover_cursor(CursorIcon::PointingHand).clicked() { self.choose_install(r, ctx.clone()); }
-                ui.add_space(5.*c.sy);
-            }
-            if self.snapshot.releases.is_empty(){ui.label("No successful release check yet. Connect your Epic account to get started.");}
-        });});
+                    if self.snapshot.releases.is_empty() {
+                        empty::page(
+                            ui,
+                            &self.theme,
+                            "No engine versions yet",
+                            "Connect your Epic account in Settings to see the available releases.",
+                        );
+                    }
+                });
+        });
     }
     fn downloads_page(&mut self, ui: &mut Ui, c: &Canvas) {
         self.downloads_view(ui, c);
@@ -2653,6 +2586,13 @@ impl Workspace {
             Err(e) => self.notify(e),
         }
     }
+    /// Draw dialogs with the theme's dialog palette, then restore the page colors.
+    fn with_dialog_theme(&mut self, draw: impl FnOnce(&mut Self)) {
+        let dialog = self.theme.dialog_theme();
+        let page = std::mem::replace(&mut self.theme, dialog);
+        draw(self);
+        self.theme = page;
+    }
     fn dialogs(&mut self, ctx: &Context) {
         self.clone_dialog(ctx);
         self.project_backup_dialog(ctx);
@@ -2665,19 +2605,14 @@ impl Workspace {
                 &self.theme.clone(),
                 "remove-engine",
                 &format!("Remove Unreal Engine {}", engine.version),
-                "Review the installation before removing it.",
+                "Projects outside the engine folder are kept.",
                 &mut open,
                 |ui| {
                     ui.label("This permanently deletes the engine folder, including installed plugins and custom files.");
                     dialog::info(ui, &self.theme, "Installation folder", &engine.path);
-                    ui.label("Projects outside this folder are kept. Projects using this engine will show a missing-engine warning.");
-                    confirmed = dialog::footer(
-                        ui,
-                        &self.theme,
-                        "Remove engine",
-                        !self.transfer.busy(),
-                        true,
-                    );
+                    ui.label("Projects using this engine will show a missing-engine warning.");
+                    confirmed =
+                        dialog::footer(ui, &self.theme, "Remove", !self.transfer.busy(), true);
                 },
             );
             if confirmed {
@@ -2703,12 +2638,13 @@ impl Workspace {
                 &mut open,
                 |ui| {
                     ui.label("Project name");
-                    ui.add_sized(
-                        [ui.available_width(), 40.],
-                        TextEdit::singleline(&mut self.new_name),
-                    );
+                    ui.add(field::text(
+                        &self.theme,
+                        &mut self.new_name,
+                        ui.available_width(),
+                    ));
                     ui.label("Parent folder");
-                    dialog::folder(ui, &mut self.new_path);
+                    dialog::folder(ui, &self.theme, &mut self.new_path);
                     ui.label("Engine version");
                     AppComboBox::new(&self.theme, "new-engine")
                         .width(ui.available_width())
@@ -2772,6 +2708,13 @@ impl Workspace {
 impl eframe::App for Workspace {
     fn on_exit(&mut self) {
         self.persist();
+    }
+    fn raw_input_hook(&mut self, _ctx: &Context, input: &mut RawInput) {
+        if self.layout_probe.is_some()
+            && let Some(pointer) = layout_probe::pointer()
+        {
+            input.events.push(Event::PointerMoved(pointer));
+        }
     }
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         let mut timing = frame_log::begin();
@@ -2840,13 +2783,15 @@ impl eframe::App for Workspace {
                     self.layout(ui, ctx);
                 });
             frame_log::mark(&mut timing, "page");
-            self.plugin_dialog(ctx);
-            self.category_dialog(ctx);
-            self.dialogs(ctx);
-            self.install_dialog(ctx);
-            self.project_finder_dialog(ctx);
-            self.cache_verification_dialog(ctx);
-            self.asset_overwrite_dialog(ctx);
+            self.with_dialog_theme(|app| {
+                app.plugin_dialog(ctx);
+                app.category_dialog(ctx);
+                app.dialogs(ctx);
+                app.install_dialog(ctx);
+                app.project_finder_dialog(ctx);
+                app.cache_verification_dialog(ctx);
+                app.asset_overwrite_dialog(ctx);
+            });
         }
         if crate::window_frame::take_replace_request() {
             if self.transfer.busy()
@@ -2896,9 +2841,13 @@ fn paint_thumbnail(ui: &Ui, texture: &TextureHandle, rect: Rect, uv: Rect, corne
 }
 
 const ENGINE_CARD_WIDTH: f32 = 340.;
-const ENGINE_CARD_HEIGHT: f32 = 140.;
+const ENGINE_CARD_WIDE_WIDTH: f32 = 396.;
+const ENGINE_CARD_HEIGHT: f32 = 152.;
 const ENGINE_CARD_GAP: f32 = 12.;
 const ENGINE_CARDS_TOP: f32 = 170.;
+const ENGINE_ART: f32 = 76.;
+/// Left edge of the text beside the artwork of an engine card.
+const ENGINE_CARD_TEXT: f32 = 12. + ENGINE_ART + 16.;
 
 const SIDEBAR_HIGHLIGHT: [u8; 3] = [234, 189, 93];
 fn idle_frame_interval(backgrounded: bool, busy: bool) -> Duration {
@@ -2944,6 +2893,10 @@ impl Canvas {
     }
     fn panel(&self, ui: &Ui, r: [f32; 4]) {
         self.boxed(ui, r, self.theme.panel, self.theme.border, 7., 1.);
+    }
+    fn card(&self, ui: &Ui, r: [f32; 4], hovered: bool) {
+        let radius = CARD_RADIUS * self.scale();
+        paint_card(ui, &self.theme, self.rect(r), radius, hovered, false);
     }
     fn line(&self, ui: &Ui, a: [f32; 2], b: [f32; 2], col: [u8; 3]) {
         ui.painter().line_segment(
@@ -3004,6 +2957,20 @@ impl Canvas {
         } else {
             FontId::proportional(COMPACT_BUTTON_FONT_SIZE * self.scale())
         };
+        self.centered_text(ui, x, y, text, font, col, align);
+    }
+    /// Text whose capitals, not its line box, are centered on `y`, like button labels.
+    #[allow(clippy::too_many_arguments)]
+    fn centered_text(
+        &self,
+        ui: &Ui,
+        x: f32,
+        y: f32,
+        text: &str,
+        font: FontId,
+        col: [u8; 3],
+        align: Align2,
+    ) {
         let galley = buttons::centered_galley(
             ui,
             ui.painter()
@@ -3026,6 +2993,61 @@ impl Canvas {
     fn update_button(&self, ui: &mut Ui, id: impl std::hash::Hash, r: [f32; 4]) -> bool {
         self.styled_button(ui, id, r, "Update", None, true, true)
     }
+    /// A button with an outline and no resting fill, sized to its label. `tint` colors it
+    /// to call for attention.
+    fn outline_button(
+        &self,
+        ui: &mut Ui,
+        id: impl std::hash::Hash,
+        [x, y]: [f32; 2],
+        label: &str,
+        icon: Icon,
+        tint: Option<[u8; 3]>,
+    ) -> Response {
+        const ICON: f32 = 18.;
+        const GAP: f32 = 7.;
+        let text_width = ui
+            .painter()
+            .layout_no_wrap(
+                label.to_owned(),
+                buttons::primary_font(self.scale()),
+                color(self.theme.text),
+            )
+            .size()
+            .x
+            / self.sx;
+        let width = ICON + GAP + text_width + 2. * buttons::HORIZONTAL_PADDING;
+        let rect = self
+            .rect([x, y, width, COMPACT_BUTTON_HEIGHT])
+            .round_to_pixels(ui.painter().pixels_per_point());
+        let response = ui
+            .interact(rect, Id::new(id), Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand);
+        response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
+        let (fill, outline) = field::pill_colors(&self.theme, buttons::state(&response));
+        let outline = tint.unwrap_or(outline);
+        ui.painter().rect(
+            rect,
+            BUTTON_RADIUS * self.scale(),
+            fill,
+            Stroke::new(1.5 * self.scale(), color(outline)),
+            StrokeKind::Inside,
+        );
+        let fg = tint.unwrap_or(self.theme.text);
+        let left = (rect.left() - self.origin.x) / self.sx + buttons::HORIZONTAL_PADDING;
+        let center = (rect.center().y - self.origin.y) / self.sy;
+        self.icon(ui, icon, left, center - ICON / 2., ICON, fg);
+        self.control_text(
+            ui,
+            left + ICON + GAP,
+            center,
+            label,
+            true,
+            fg,
+            Align2::LEFT_CENTER,
+        );
+        response
+    }
     fn styled_button(
         &self,
         ui: &mut Ui,
@@ -3039,14 +3061,7 @@ impl Canvas {
         let mut r = button_bounds(r);
         r[1] += (r[3] - COMPACT_BUTTON_HEIGHT) / 2.;
         r[3] = COMPACT_BUTTON_HEIGHT;
-        let font = if primary {
-            buttons::primary_font(self.scale())
-        } else {
-            FontId::new(
-                COMPACT_BUTTON_FONT_SIZE * self.scale(),
-                FontFamily::Proportional,
-            )
-        };
+        let font = buttons::primary_font(self.scale());
         let text_width = ui
             .painter()
             .layout_no_wrap(label.to_owned(), font, color(self.theme.text))
@@ -3077,59 +3092,25 @@ impl Canvas {
         ];
         let response = ui.interact(self.rect(r), Id::new(id), Sense::click());
         response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
-        let update_colors = buttons::update_colors(
-            &self.theme,
-            response.hovered() || response.is_pointer_button_down_on(),
-        );
+        let state = buttons::state(&response);
+        let update_colors = buttons::update_colors(&self.theme, state);
         let bg = if update {
             update_colors.0
         } else if primary {
-            if response.hovered() || response.is_pointer_button_down_on() {
-                self.theme.accent_hover
-            } else {
-                self.theme.accent
-            }
-        } else if response.hovered() || response.is_pointer_button_down_on() {
-            SIDEBAR_HIGHLIGHT
-        } else if label == "Launch" {
-            self.theme.button
+            state.fill_with(self.theme.accent, self.theme.accent_hover)
         } else {
-            self.theme.card
+            state.fill(self.theme.control())
         };
-        self.boxed(
-            ui,
-            r,
-            bg,
-            if primary {
-                self.theme.accent
-            } else {
-                self.theme.border
-            },
-            BUTTON_RADIUS,
-            if primary || response.hovered() || response.is_pointer_button_down_on() {
-                0.
-            } else {
-                1.
-            },
-        );
+        self.fill(ui, r, bg, BUTTON_RADIUS);
         let fg = if update {
             update_colors.1
         } else if primary {
             self.theme.on_accent
-        } else if response.hovered() || response.is_pointer_button_down_on() {
-            SIDEBAR_ON_HIGHLIGHT
         } else {
             self.theme.text
         };
         if let Some(icon) = icon {
-            let font = if primary {
-                buttons::primary_font(self.scale())
-            } else {
-                FontId::new(
-                    COMPACT_BUTTON_FONT_SIZE * self.scale(),
-                    FontFamily::Proportional,
-                )
-            };
+            let font = buttons::primary_font(self.scale());
             let text_width = ui
                 .painter()
                 .layout_no_wrap(label.to_owned(), font, color(fg))
@@ -3152,7 +3133,7 @@ impl Canvas {
                 left + icon_size + gap,
                 r[1] + r[3] / 2.,
                 label,
-                primary,
+                true,
                 fg,
                 Align2::LEFT_CENTER,
             );
@@ -3162,7 +3143,7 @@ impl Canvas {
                 r[0] + r[2] / 2.,
                 r[1] + r[3] / 2.,
                 label,
-                primary,
+                true,
                 fg,
                 Align2::CENTER_CENTER,
             );
@@ -3194,27 +3175,15 @@ impl Canvas {
         r[2] = COMPACT_BUTTON_HEIGHT;
         r[3] = COMPACT_BUTTON_HEIGHT;
         let res = ui.interact(self.rect(r), Id::new(id), Sense::click());
-        self.boxed(
+        self.fill(
             ui,
             r,
             if primary {
-                if res.hovered() || res.is_pointer_button_down_on() {
-                    self.theme.accent_hover
-                } else {
-                    self.theme.accent
-                }
-            } else if res.hovered() || res.is_pointer_button_down_on() {
-                SIDEBAR_HIGHLIGHT
+                buttons::state(&res).fill_with(self.theme.accent, self.theme.accent_hover)
             } else {
-                self.theme.card
+                buttons::state(&res).fill(self.theme.control())
             },
-            self.theme.border,
             BUTTON_RADIUS,
-            if res.hovered() || res.is_pointer_button_down_on() {
-                0.
-            } else {
-                1.
-            },
         );
         let icon_size = if matches!(icon, Icon::Grid | Icon::List) {
             VIEW_MODE_ICON_SIZE
@@ -3229,10 +3198,8 @@ impl Canvas {
             icon_size,
             if primary {
                 self.theme.on_accent
-            } else if res.hovered() || res.is_pointer_button_down_on() {
-                SIDEBAR_ON_HIGHLIGHT
             } else {
-                self.theme.muted
+                self.theme.text
             },
         );
         res.on_hover_cursor(CursorIcon::PointingHand)
@@ -3242,25 +3209,15 @@ impl Canvas {
         r[1] += (r[3] - COMPACT_BUTTON_HEIGHT) / 2.;
         r[3] = COMPACT_BUTTON_HEIGHT;
         let res = ui.interact(self.rect(r), Id::new(id), Sense::click());
-        self.boxed(
+        self.fill(
             ui,
             r,
             if active {
-                if res.hovered() || res.is_pointer_button_down_on() {
-                    self.theme.accent_hover
-                } else {
-                    self.theme.accent
-                }
+                buttons::state(&res).fill_with(self.theme.accent, self.theme.accent_hover)
             } else {
-                self.theme.card
-            },
-            if active {
-                self.theme.accent_hover
-            } else {
-                self.theme.border
+                buttons::state(&res).fill(self.theme.control())
             },
             18. * BUTTON_SCALE,
-            1.,
         );
         self.text(
             ui,
@@ -3280,6 +3237,19 @@ impl Canvas {
             .on_hover_cursor(CursorIcon::PointingHand)
             .clicked()
     }
+    /// The current page keeps the gold fill. Other entries show a fill only while hovered.
+    fn sidebar_fill(&self, ui: &Ui, r: [f32; 4], response: &Response, active: bool) {
+        let state = buttons::state(response);
+        ui.painter().rect_filled(
+            self.rect(r),
+            7. * self.scale(),
+            if active {
+                color(state.fill(SIDEBAR_HIGHLIGHT))
+            } else {
+                state.ghost(self.theme.sidebar)
+            },
+        );
+    }
     fn nav(&self, ui: &mut Ui, label: &str, icon: Icon, y: f32, active: bool) -> bool {
         let res = ui
             .interact(
@@ -3288,16 +3258,14 @@ impl Canvas {
                 Sense::click(),
             )
             .on_hover_cursor(CursorIcon::PointingHand);
-        if active || res.hovered() {
-            self.fill(ui, [10., y, 220., 48.], SIDEBAR_HIGHLIGHT, 6.);
-        }
+        self.sidebar_fill(ui, [10., y, 220., 48.], &res, active);
         self.icon(
             ui,
             icon,
             34.,
             y + 13.,
             24.,
-            if active || res.hovered() {
+            if active {
                 SIDEBAR_ON_HIGHLIGHT
             } else {
                 self.theme.muted
@@ -3310,7 +3278,7 @@ impl Canvas {
             label,
             16.,
             false,
-            if active || res.hovered() {
+            if active {
                 SIDEBAR_ON_HIGHLIGHT
             } else {
                 self.theme.muted
@@ -3329,9 +3297,11 @@ impl Canvas {
                 Sense::click(),
             )
             .on_hover_cursor(CursorIcon::PointingHand);
-        if res.hovered() {
-            self.fill(ui, [x - 15., 0., 30., 30.], SIDEBAR_HIGHLIGHT, 2.);
-        }
+        ui.painter().rect_filled(
+            res.rect,
+            2.,
+            buttons::state(&res).ghost(self.theme.background),
+        );
         self.text(
             ui,
             x,
@@ -3339,11 +3309,7 @@ impl Canvas {
             text,
             16.,
             false,
-            if res.hovered() {
-                SIDEBAR_ON_HIGHLIGHT
-            } else {
-                self.theme.subtle
-            },
+            self.theme.subtle,
             Align2::CENTER_CENTER,
         );
         res.clone()
@@ -3467,23 +3433,80 @@ impl Canvas {
                     s,
                 ));
             }
-            Icon::Home => {
-                p.add(Shape::convex_polygon(
+            Icon::Trash => {
+                line([3., 6.], [21., 6.]);
+                p.add(Shape::line(
+                    vec![point(8., 6.), point(9., 2.), point(15., 2.), point(16., 6.)],
+                    s,
+                ));
+                p.add(Shape::line(
                     vec![
-                        point(1., 11.),
-                        point(12., 1.),
-                        point(23., 11.),
-                        point(20., 11.),
-                        point(20., 23.),
-                        point(14., 23.),
-                        point(14., 15.),
-                        point(9., 15.),
-                        point(9., 23.),
-                        point(4., 23.),
-                        point(4., 11.),
+                        point(5., 6.),
+                        point(6., 22.),
+                        point(18., 22.),
+                        point(19., 6.),
                     ],
-                    color(col),
-                    Stroke::NONE,
+                    s,
+                ));
+                line([10., 10.5], [10., 17.5]);
+                line([14., 10.5], [14., 17.5]);
+            }
+            Icon::Pencil => {
+                p.add(Shape::closed_line(
+                    vec![
+                        point(3., 21.),
+                        point(4.5, 15.5),
+                        point(16.5, 3.5),
+                        point(20.5, 7.5),
+                        point(8.5, 19.5),
+                    ],
+                    s,
+                ));
+                line([13.5, 6.5], [17.5, 10.5]);
+            }
+            Icon::Puzzle => {
+                // Clockwise from the top left corner: knobs on the top and right edges,
+                // matching notches in the bottom and left edges. Angles are in degrees.
+                let mut outline = Vec::new();
+                for (x, y, radius, from, to) in [
+                    (4.5, 7.5, 1.5, 180., 270.),
+                    (10.5, 4.2, 2.6, 136., 404.),
+                    (16.5, 7.5, 1.5, 270., 360.),
+                    (19.8, 13.5, 2.6, 226., 494.),
+                    (16.5, 19.5, 1.5, 0., 90.),
+                    (10.5, 19.2, 2.6, 44., -224.),
+                    (4.5, 19.5, 1.5, 90., 180.),
+                    (4.8, 13.5, 2.6, 134., -134.),
+                ] {
+                    let steps = if radius > 2. { 16 } else { 4 };
+                    outline.extend((0..=steps).map(|step| {
+                        let angle: f32 = from + (to - from) * step as f32 / steps as f32;
+                        let (sin, cos) = angle.to_radians().sin_cos();
+                        point(x + radius * cos, y + radius * sin)
+                    }));
+                }
+                p.add(Shape::closed_line(outline, s));
+            }
+            Icon::Home => {
+                // Symmetric around x = 12, drawn as an outline like the other sidebar icons.
+                p.add(Shape::closed_line(
+                    vec![
+                        point(12., 2.),
+                        point(21., 9.5),
+                        point(21., 22.),
+                        point(3., 22.),
+                        point(3., 9.5),
+                    ],
+                    s,
+                ));
+                p.add(Shape::line(
+                    vec![
+                        point(9., 22.),
+                        point(9., 14.),
+                        point(15., 14.),
+                        point(15., 22.),
+                    ],
+                    s,
                 ));
             }
             Icon::Cube => {
@@ -3603,7 +3626,6 @@ impl Canvas {
 
 // Preferred card widths determine column count; each row shares the remaining width.
 const PAGE_HEADER_DIVIDER_Y: f32 = 102.;
-const FILTER_DIVIDER_GAP: f32 = 6.;
 const FILTER_ROW_HEIGHT: f32 = 34.;
 const FILTER_ROW_GAP: f32 = 12.;
 struct PageHeaderLayout {
@@ -3621,9 +3643,6 @@ impl PageHeaderLayout {
             divider_y: PAGE_HEADER_DIVIDER_Y,
         }
     }
-    fn filters_y(&self) -> f32 {
-        self.divider_y + FILTER_DIVIDER_GAP
-    }
 }
 const PROJECT_CARD_WIDTH: f32 = 200.;
 const LIBRARY_CARD_WIDTH: f32 = 240.8;
@@ -3635,6 +3654,14 @@ fn card_grid_metrics(available: f32, preferred: f32, gap: f32) -> (usize, f32) {
     let width = (available - gap * (columns - 1) as f32) / columns as f32;
     (columns, width)
 }
+/// Cards use the wide size unless that would leave a single column.
+fn engine_card_width(available: f32) -> f32 {
+    if card_columns(available, ENGINE_CARD_WIDE_WIDTH, ENGINE_CARD_GAP) >= 2 {
+        ENGINE_CARD_WIDE_WIDTH
+    } else {
+        ENGINE_CARD_WIDTH
+    }
+}
 fn card_columns(available: f32, width: f32, gap: f32) -> usize {
     ((available + gap) / (width + gap)).floor().max(1.) as usize
 }
@@ -3642,8 +3669,22 @@ fn card_columns(available: f32, width: f32, gap: f32) -> usize {
 #[cfg(test)]
 mod responsive_tests {
     use super::{
-        LIBRARY_CARD_WIDTH, PROJECT_CARD_GAP, PROJECT_CARD_WIDTH, card_columns, card_grid_metrics,
+        ENGINE_CARD_GAP, ENGINE_CARD_WIDE_WIDTH, ENGINE_CARD_WIDTH, LIBRARY_CARD_WIDTH,
+        PROJECT_CARD_GAP, PROJECT_CARD_WIDTH, card_columns, card_grid_metrics, engine_card_width,
     };
+    #[test]
+    fn engine_cards_drop_the_thumbnail_before_falling_to_one_column() {
+        for (window, width, columns) in [
+            (1000., ENGINE_CARD_WIDTH, 2),
+            (1200., ENGINE_CARD_WIDE_WIDTH, 2),
+            (1586., ENGINE_CARD_WIDE_WIDTH, 3),
+            (1920., ENGINE_CARD_WIDE_WIDTH, 4),
+        ] {
+            let available = window - 297.;
+            assert_eq!(engine_card_width(available), width);
+            assert_eq!(card_columns(available, width, ENGINE_CARD_GAP), columns);
+        }
+    }
     #[test]
     fn grids_fill_available_width_without_changing_column_targets() {
         for available in [1., 689., 1009., 1517., 1537., 1609., 2249.] {

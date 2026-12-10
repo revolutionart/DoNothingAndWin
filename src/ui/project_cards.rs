@@ -13,14 +13,17 @@ impl Workspace {
                 !self.demo
                     && self.workspace_cache.engines.get(&self.engines[i].path) == Some(&false)
             });
-        c.boxed(
-            ui,
-            r,
-            t.card,
-            if selected { t.accent_hover } else { t.border },
-            6.,
-            if selected { 2. } else { 1. },
-        );
+        // Child buttons take hover ownership from the card, so test its rectangle.
+        let card_hovered = ui.rect_contains_pointer(c.rect(r));
+        c.card(ui, r, card_hovered);
+        if selected {
+            ui.painter().rect_stroke(
+                c.rect(r),
+                CARD_RADIUS * c.scale(),
+                Stroke::new(2. * c.scale(), color(t.accent_hover)),
+                StrokeKind::Inside,
+            );
+        }
         let image = c.rect([x + 2., y + 2., w - 4., photo - 2.]);
         if let Some(tex) = p.artwork.as_ref().and_then(|a| self.textures.get(a)) {
             let source = tex.size_vec2();
@@ -34,12 +37,12 @@ impl Workspace {
                 tex,
                 fitted,
                 Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
-                thumbnail_top_corners(4. * c.scale()),
+                thumbnail_top_corners((CARD_RADIUS - 2.) * c.scale()),
             );
         } else {
             ui.painter().rect_filled(
                 image,
-                thumbnail_top_corners(4. * c.scale()),
+                thumbnail_top_corners((CARD_RADIUS - 2.) * c.scale()),
                 color(t.selection),
             );
             c.icon(
@@ -106,7 +109,7 @@ impl Workspace {
         let bw = 12. + text_width + if missing { 8. + 16. + 10. } else { 12. };
         let bx = x + w - bw - 10.;
         let by = y + photo - 40.;
-        c.fill(ui, [bx, by, bw, 32.], t.card, 16.);
+        c.fill(ui, [bx, by, bw, 32.], t.tile(), 16.);
         c.text(
             ui,
             bx + 12.,
@@ -141,9 +144,6 @@ impl Workspace {
             );
             ui.interact(c.rect([bx,by,bw,32.]),Id::new(("engine-warning",index)),Sense::hover()).on_hover_text(format!("Project exists, but its engine ({}) is not installed. Add or install that engine to open it.",p.engine));
         }
-        // Child buttons take hover ownership from the card. Test its clipped
-        // rectangle so entering the pin cannot make the pin disappear next frame.
-        let card_hovered = ui.rect_contains_pointer(c.rect(r));
         if p.pinned || card_hovered || selected {
             if c.icon_button(
                 ui,
@@ -169,17 +169,11 @@ impl Workspace {
                 Sense::click(),
             )
             .on_hover_cursor(CursorIcon::PointingHand);
-        c.boxed(
+        c.fill(
             ui,
             menu_rect,
-            if menu.hovered() {
-                SIDEBAR_HIGHLIGHT
-            } else {
-                t.card
-            },
-            t.border,
-            4.,
-            1.,
+            buttons::state(&menu).fill(t.control()),
+            BUTTON_RADIUS,
         );
         c.icon(
             ui,
@@ -187,16 +181,12 @@ impl Workspace {
             menu_rect[0] + 8.,
             menu_rect[1] + 8.,
             16.,
-            if menu.hovered() {
-                SIDEBAR_ON_HIGHLIGHT
-            } else {
-                t.muted
-            },
+            t.text,
         );
         if response.secondary_clicked() {
             self.selected = Some(index);
         }
-        let popup = Popup::menu(&menu).frame(menu_frame(&self.theme));
+        let popup = menu::button(&self.theme, &menu);
         let popup = if self
             .layout_probe
             .as_ref()
@@ -208,13 +198,10 @@ impl Workspace {
             popup
         };
         popup.show(|ui| self.project_options(ui, index));
-        Popup::context_menu(&response)
-            .frame(menu_frame(&self.theme))
-            .show(|ui| self.project_options(ui, index));
+        menu::context(&self.theme, &response).show(|ui| self.project_options(ui, index));
     }
 
     pub(super) fn project_options(&mut self, ui: &mut Ui, index: usize) {
-        style_menu(ui, &self.theme);
         let p = self.projects[index].clone();
         self.project_category_menu(ui, &p.path);
         if ui

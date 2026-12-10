@@ -13,7 +13,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-const RECORD: &str = ".engine-workspace-manifest.json.gz";
+pub(crate) const RECORD: &str = ".engine-workspace-manifest.json.gz";
 #[derive(Serialize, Deserialize)]
 struct Record {
     #[serde(default)]
@@ -303,9 +303,14 @@ pub fn prepare(
     let receipt_path = path.join(".engine-workspace-install.json");
     let mut saved = None;
     if record_path.exists() {
-        let decoder =
-            flate2::read::GzDecoder::new(File::open(record_path).map_err(|e| e.to_string())?);
-        let r: Record = serde_json::from_reader(decoder.take(512 * 1024 * 1024))
+        // Parsing from memory takes about half as long as parsing from a reader.
+        let packed = fs::read(record_path).map_err(|e| e.to_string())?;
+        let mut json = Vec::new();
+        flate2::read::GzDecoder::new(packed.as_slice())
+            .take(512 * 1024 * 1024)
+            .read_to_end(&mut json)
+            .map_err(|e| format!("Saved repair manifest is invalid: {e}"))?;
+        let r: Record = serde_json::from_slice(&json)
             .map_err(|e| format!("Saved repair manifest is invalid: {e}"))?;
         saved = Some(r);
     }

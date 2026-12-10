@@ -1,5 +1,34 @@
 # Changelog
 
+## 1.3.16 - 2026-12-10
+
+### New look
+
+- Redesign the dialogs, cards, buttons, tabs, menus and text fields in one shared style, with neutral grays instead of a blue tint in the dark theme.
+- Show artwork for each Unreal Engine version on the engine cards, taken from the Epic Games Launcher if it is installed on your PC and from our own set otherwise. The buttons sit at the bottom of the card, and **Plugins** shows how many updates are available.
+- Mark the default engine with a blue line under its card. Turn it off with **Show default engine border** in **Settings**.
+- Put the title, search and filters of Projects, Library and Storage in one bar at the top of the page.
+- Brighten cards slightly on hover instead of drawing an outline.
+- Center the message on a page that has nothing to show.
+
+### Engines and plugins
+
+- Show the engine options as a searchable list with a description and size for each module. The sizes are read ahead of time, so the list opens without waiting.
+- Show the progress of a running installation, update, verification or removal on the engine card. An installation can be stopped and resumed from its card.
+- Show the plugins of an engine as cards with their installed version, available version and update status.
+
+### Library and projects
+
+- Rename project categories. Projects in the category move along with the new name.
+- Manage library folders and project categories in the same kind of dialog, with rename and delete buttons on each row.
+- Show or hide hidden Library items with the eye button next to the search field.
+
+### Fixes
+
+- The Library folder list grows when you add folders, instead of staying small and scrolling.
+- Text is vertically centered in every text field, and all fields have the same size.
+- Disabled buttons are readable in the light theme.
+
 ## 1.3.15 - 2026-11-26
 
 ### Fab downloads

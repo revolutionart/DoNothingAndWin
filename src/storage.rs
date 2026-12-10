@@ -265,6 +265,8 @@ pub struct Preferences {
     pub notify_project_scan: bool,
     pub hide_free_offer_countdown: bool,
     pub show_free_offers_button: bool,
+    /// Blue bottom edge on the default engine card.
+    pub show_default_engine_border: bool,
     pub show_vault_cache_button: bool,
     pub theme: String,
     pub default_engine: String,
@@ -310,6 +312,7 @@ impl Default for Preferences {
             notify_project_scan: true,
             hide_free_offer_countdown: false,
             show_free_offers_button: true,
+            show_default_engine_border: true,
             show_vault_cache_button: true,
             theme: "dark".into(),
             default_engine: String::new(),

@@ -92,10 +92,11 @@ impl Workspace {
                     ui.label("Project name");
                     let previous = self.cloning.name.clone();
                     if ui
-                        .add_sized(
-                            [ui.available_width(), 40.],
-                            TextEdit::singleline(&mut self.cloning.name).margin(vec2(12., 8.)),
-                        )
+                        .add(field::text(
+                            &self.theme,
+                            &mut self.cloning.name,
+                            ui.available_width(),
+                        ))
                         .changed()
                     {
                         let dest = Path::new(&self.cloning.destination);
@@ -109,7 +110,7 @@ impl Workspace {
                         }
                     }
                     ui.label("Destination folder");
-                    dialog::folder(ui, &mut self.cloning.destination);
+                    dialog::folder(ui, &self.theme, &mut self.cloning.destination);
                 });
                 dialog::info(
                     ui,

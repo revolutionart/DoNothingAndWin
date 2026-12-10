@@ -8,6 +8,13 @@ impl Workspace {
             .values()
             .any(|value| value == category)
     }
+    fn rename_category(&mut self, old: &str, new: &str) {
+        rename_category(&mut self.prefs, old, new);
+        if self.category_filter.as_deref() == Some(old) {
+            self.category_filter = Some(new.to_owned());
+        }
+        self.persist();
+    }
     fn remove_empty_category(&mut self, category: &str) {
         if !self.category_is_empty(category) {
             return;
@@ -22,8 +29,7 @@ impl Workspace {
         self.persist();
     }
     pub(super) fn project_category_menu(&mut self, ui: &mut Ui, path: &str) {
-        ui.menu_button("Categories", |ui| {
-            style_menu(ui, &self.theme);
+        menu::submenu(ui, "Categories", |ui| {
             let current = self
                 .prefs
                 .project_category_assignments
@@ -31,8 +37,7 @@ impl Workspace {
                 .cloned()
                 .unwrap_or_default();
             for category in self.prefs.project_categories.clone() {
-                if ui
-                    .selectable_label(current == category, &category)
+                if buttons::selectable(ui, current == category, &category)
                     .clone()
                     .on_hover_cursor(CursorIcon::PointingHand)
                     .clicked()
@@ -69,7 +74,8 @@ impl Workspace {
             }
         });
     }
-    fn valid_category_name(&self, name: &str) -> bool {
+    /// `renaming` is the category that may keep its own name.
+    fn valid_category_name(&self, name: &str, renaming: Option<&str>) -> bool {
         !name.is_empty()
             && ![
                 "all projects",
@@ -83,7 +89,7 @@ impl Workspace {
                 .prefs
                 .project_categories
                 .iter()
-                .any(|s| s.eq_ignore_ascii_case(name))
+                .any(|s| Some(s.as_str()) != renaming && s.eq_ignore_ascii_case(name))
     }
     fn add_project_category_dialog(&mut self, ctx: &Context, path: &str) {
         let mut open = true;
@@ -97,14 +103,12 @@ impl Workspace {
             &mut open,
             |ui| {
                 let input = ui.add(
-                    TextEdit::singleline(&mut self.category_name)
-                        .hint_text("Category name")
-                        .margin(vec2(12., 10.))
-                        .char_limit(40)
-                        .desired_width(f32::INFINITY),
+                    field::text(&self.theme, &mut self.category_name, ui.available_width())
+                        .hint("Category name")
+                        .limit(40),
                 );
                 let name = self.category_name.trim().to_owned();
-                let valid = self.valid_category_name(&name);
+                let valid = self.valid_category_name(&name, None);
                 let enter = input.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                 if dialog::footer(ui, &self.theme, "Add", valid, false) || (valid && enter) {
                     self.prefs.project_categories.push(name.clone());
@@ -134,7 +138,7 @@ impl Workspace {
                             .id_salt("project-category-tabs")
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
-                                    if buttons::tab_button(ui, &self.theme,
+                                    if buttons::tab(ui, &self.theme,
                                             !self.pinned_only && self.category_filter.is_none(),
                                             "All projects", 0.,
                                         )
@@ -146,7 +150,7 @@ impl Workspace {
                                         self.category_filter = None;
                                         self.project_scroll = 0.;
                                     }
-                                    if buttons::tab_button(ui, &self.theme,
+                                    if buttons::tab(ui, &self.theme,
                                             self.pinned_only,
                                             format!(
                                                 "Pinned ({})",
@@ -186,15 +190,14 @@ impl Workspace {
                                                         == key
                                                 })
                                                 .count();
-                                            let tab = buttons::tab_button(ui, &self.theme,
+                                            let tab = buttons::tab(ui, &self.theme,
                                                     self.category_filter.as_ref() == Some(&key),
                                                     format!("{label} ({count})"), 0.,
                                                 )
                                                 .clone()
                                                 .on_hover_cursor(CursorIcon::PointingHand);
                                             let empty = self.category_is_empty(&key);
-                                            Popup::context_menu(&tab).frame(menu_frame(&self.theme)).show(|ui| {
-                                                style_menu(ui, &self.theme);
+                                            menu::context(&self.theme, &tab).show(|ui| {
                                                 if ui.add_enabled(empty, buttons::secondary_button("Remove category"))
                                                     .on_disabled_hover_text("Move all projects out of this category first, including hidden projects.")
                                                     .on_hover_cursor(CursorIcon::PointingHand).clicked() {
@@ -234,51 +237,85 @@ impl Workspace {
             "Organize projects without moving their files.",
             &mut open,
             |ui| {
-                ui.horizontal(|ui| {
-                    ui.add(
-                        TextEdit::singleline(&mut self.category_name)
-                            .hint_text("New category name")
-                            .margin(vec2(12., 10.))
-                            .char_limit(40)
-                            .desired_width(330.),
-                    );
-                    let name = self.category_name.trim().to_owned();
-                    let valid = self.valid_category_name(&name);
-                    if ui
-                        .add_enabled(valid, buttons::secondary_button("Add category"))
-                        .clone()
-                        .on_hover_cursor(CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        self.prefs.project_categories.push(name);
+                let theme = self.theme.clone();
+                let typed = self.category_name.trim().to_owned();
+                let old = self.category_renaming.clone();
+                let mut name = std::mem::take(&mut self.category_name);
+                let mut renaming = old.clone();
+                let action = names::Names {
+                    noun: "category",
+                    heading: "Categories",
+                    names: &self.prefs.project_categories,
+                    empty: "No categories yet. Create one above, then use a project's menu to move it.",
+                    note: "Only empty categories can be deleted. Hidden projects still count.",
+                    message: None,
+                    valid: self.valid_category_name(&typed, old.as_deref()),
+                }
+                .show(ui, &theme, &mut name, &mut renaming, |category| {
+                    (!self.category_is_empty(category)).then_some(
+                        "Move all projects out of this category first, including hidden projects.",
+                    )
+                });
+                self.category_name = name;
+                self.category_renaming = renaming;
+                match action {
+                    Some(names::Action::Save) => {
+                        if let Some(old) = old {
+                            self.rename_category(&old, &typed);
+                        } else {
+                            self.prefs.project_categories.push(typed);
+                            self.persist();
+                        }
+                        self.category_renaming = None;
                         self.category_name.clear();
-                        self.persist();
                     }
-                });
-                ui.label(
-                    "Empty categories can be removed. Hidden projects still count as assigned.",
-                );
-                AppScrollArea::vertical(&self.theme).max_height(300.).show(ui, |ui| {
-                    for category in self.prefs.project_categories.clone() {
-                        ui.separator();
-                        ui.horizontal(|ui| {
-                            ui.label(&category);
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui
-                                    .add_enabled(self.category_is_empty(&category), buttons::secondary_button("Remove category"))
-                                    .on_disabled_hover_text("Move all projects out of this category first, including hidden projects.")
-                                    .clone()
-                                    .on_hover_cursor(CursorIcon::PointingHand)
-                                    .clicked()
-                                {
-                                    self.remove_empty_category(&category);
-                                }
-                            });
-                        });
+                    Some(names::Action::Delete(category)) => {
+                        self.remove_empty_category(&category);
+                        if self.category_renaming.as_ref() == Some(&category) {
+                            self.category_renaming = None;
+                            self.category_name.clear();
+                        }
                     }
-                });
+                    None => {}
+                }
             },
         );
         self.category_manager = open;
+        if !open {
+            self.category_renaming = None;
+            self.category_name.clear();
+        }
+    }
+}
+
+/// Renames a category in place, together with the projects assigned to it.
+fn rename_category(prefs: &mut Preferences, old: &str, new: &str) {
+    for name in prefs
+        .project_categories
+        .iter_mut()
+        .chain(prefs.project_category_assignments.values_mut())
+        .filter(|name| name.as_str() == old)
+    {
+        *name = new.to_owned();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renaming_a_category_keeps_its_place_and_its_projects() {
+        let mut prefs = Preferences {
+            project_categories: vec!["Games".into(), "Tests".into()],
+            ..Default::default()
+        };
+        let assigned = &mut prefs.project_category_assignments;
+        assigned.insert("a".into(), "Games".into());
+        assigned.insert("b".into(), "Tests".into());
+        rename_category(&mut prefs, "Games", "Released");
+        assert_eq!(prefs.project_categories, ["Released", "Tests"]);
+        assert_eq!(prefs.project_category_assignments["a"], "Released");
+        assert_eq!(prefs.project_category_assignments["b"], "Tests");
     }
 }

@@ -32,6 +32,8 @@ mod package_chunks;
 
 pub mod instance;
 
+pub mod engine_art;
+pub mod engine_components;
 pub mod engine_operation;
 pub mod engine_update;
 pub mod epic_registration;

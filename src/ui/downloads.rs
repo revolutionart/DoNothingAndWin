@@ -166,27 +166,18 @@ fn transfer_activity_heading_centers_icon_text_and_loader_on_one_row() {
 }
 
 fn icon_button(ui: &mut Ui, theme: &Theme, label: &str, icon: Icon) -> bool {
-    let text = ui.painter().layout_no_wrap(
-        label.into(),
-        FontId::proportional(COMPACT_BUTTON_FONT_SIZE),
-        color(theme.text),
-    );
+    let text =
+        ui.painter()
+            .layout_no_wrap(label.into(), buttons::primary_font(1.), color(theme.text));
     let (rect, response) = ui.allocate_exact_size(
         vec2(text.size().x + 60., COMPACT_BUTTON_HEIGHT),
         Sense::click(),
     );
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
-    let hover = response.hovered() || response.is_pointer_button_down_on();
-    ui.painter().rect(
+    ui.painter().rect_filled(
         rect,
         BUTTON_RADIUS,
-        color(if hover { SIDEBAR_HIGHLIGHT } else { theme.card }),
-        if hover {
-            Stroke::NONE
-        } else {
-            Stroke::new(1., color(theme.border))
-        },
-        StrokeKind::Inside,
+        color(buttons::state(&response).fill(theme.control())),
     );
     draw_icon(
         ui,
@@ -196,20 +187,12 @@ fn icon_button(ui: &mut Ui, theme: &Theme, label: &str, icon: Icon) -> bool {
             rect.min + vec2(14., (COMPACT_BUTTON_HEIGHT - 18.) / 2.),
             vec2(18., 18.),
         ),
-        if hover {
-            SIDEBAR_ON_HIGHLIGHT
-        } else {
-            theme.text
-        },
+        theme.text,
     );
     ui.painter().galley_with_override_text_color(
         rect.min + vec2(40., (COMPACT_BUTTON_HEIGHT - text.size().y) / 2.),
         text,
-        color(if hover {
-            SIDEBAR_ON_HIGHLIGHT
-        } else {
-            theme.text
-        }),
+        color(theme.text),
     );
     response.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
@@ -220,10 +203,7 @@ fn panel<R>(
     subtitle: Option<&str>,
     body: impl FnOnce(&mut Ui) -> R,
 ) -> R {
-    Frame::new()
-        .fill(color(theme.card))
-        .stroke(Stroke::new(1., color(theme.border)))
-        .corner_radius(6.)
+    card_frame(theme)
         .inner_margin(20)
         .show(ui, |ui| {
             ui.set_width((ui.available_width() - 2.).max(100.));
@@ -319,8 +299,8 @@ pub(super) fn toggle(
 /// Where a page's content starts below the header divider, and the spacing and
 /// font of its flow. Downloads and Storage share it so their tabs sit on the
 /// same pixels.
-pub(super) const PAGE_CONTENT_LEFT: f32 = 266.;
-pub(super) const PAGE_CONTENT_RIGHT_MARGIN: f32 = 292.;
+pub(super) const PAGE_CONTENT_LEFT: f32 = 271.;
+pub(super) const PAGE_CONTENT_RIGHT_MARGIN: f32 = 297.;
 pub(super) const PAGE_CONTENT_TOP_GAP: f32 = 15.;
 pub(super) fn page_content_style(ui: &mut Ui) {
     ui.spacing_mut().item_spacing = vec2(12., 10.);
@@ -331,7 +311,7 @@ pub(super) fn page_tabs(ui: &mut Ui, theme: &Theme, tabs: &[(&str, bool)]) -> Op
     let mut clicked = None;
     ui.horizontal(|ui| {
         for (index, (label, selected)) in tabs.iter().enumerate() {
-            if buttons::tab_button(ui, theme, *selected, *label, 116.)
+            if buttons::tab(ui, theme, *selected, *label, 116.)
                 .on_hover_cursor(CursorIcon::PointingHand)
                 .clicked()
             {
@@ -479,7 +459,7 @@ impl Workspace {
         let waiting = !self.library.install_queue.waiting().is_empty();
         if !self.downloads.recent {
             if self.plugin_work.mutating && self.plugin_work.progress.is_some() {
-                self.plugin_work.show_progress(ui, t, &self.textures, true);
+                self.plugin_work.show_progress(ui, t, &self.textures);
             } else if self.transfer.operation.transferring()
                 && self.transfer.operation.kind()
                     == engine_workspace::engine_operation::Kind::Install
@@ -502,7 +482,7 @@ impl Workspace {
                 let card = super::plugin_activity::Card::engine(&title, &p);
                 self.transfer
                     .activity
-                    .show_card(ui, t, &card, &self.textures, true);
+                    .show_card(ui, t, &card, &self.textures);
                 if ui
                     .add(buttons::secondary_button("Stop transfer"))
                     .on_hover_cursor(CursorIcon::PointingHand)
@@ -618,7 +598,7 @@ impl Workspace {
                     }
                     if self.plugin_work.mutating {
                         ui.label(&self.plugin_work.status);
-                        self.plugin_work.show_progress(ui, t, &self.textures, true);
+                        self.plugin_work.show_progress(ui, t, &self.textures);
                     }
                 });
             }
@@ -726,13 +706,12 @@ impl Workspace {
                         ),
                     );
                 }
-                search_field(
+                field::search(
                     ui,
                     &mut self.downloads.search,
                     "Search activity...",
                     (ui.available_width() - 300.).max(100.),
                     t,
-                    1.,
                 );
                 if ui
                     .add_enabled(
@@ -913,14 +892,9 @@ impl Workspace {
                     response.widget_info(|| {
                         WidgetInfo::labeled(WidgetType::Button, true, "Activity details")
                     });
-                    let fg = if response.hovered() {
-                        SIDEBAR_ON_HIGHLIGHT
-                    } else {
-                        t.muted
-                    };
-                    if response.hovered() {
-                        ui.painter().rect_filled(rect, 5., color(SIDEBAR_HIGHLIGHT));
-                    }
+                    let fg = t.muted;
+                    ui.painter()
+                        .rect_filled(rect, 5., buttons::state(&response).ghost(t.tile()));
                     let center = rect.center();
                     let stroke = Stroke::new(1.5, color(fg));
                     ui.painter().circle_stroke(center, 9., stroke);
@@ -928,7 +902,7 @@ impl Workspace {
                         .line_segment([center - vec2(0., 5.), center + vec2(0., 1.)], stroke);
                     ui.painter()
                         .circle_filled(center + vec2(0., 5.), 1., color(fg));
-                    Popup::menu(&response).frame(menu_frame(t)).show(|ui| {
+                    menu::button(t, &response).show(|ui| {
                         // A menu justifies its rows, which stretches the letters of
                         // a wrapped message across the full width.
                         ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
@@ -949,7 +923,7 @@ impl Workspace {
                         match self.engines.iter().find(|e| e.path == path).cloned() {
                             None => self.notify("This engine is no longer installed."),
                             Some(engine) => {
-                                self.start_component_change(engine, None, selected, &ctx);
+                                self.start_component_change(engine, selected, &ctx);
                             }
                         }
                     }
@@ -962,13 +936,17 @@ impl Workspace {
                 }
             }
             if count == 0 {
-                ui.label(if !query.is_empty() {
-                    "No activity matches your search."
+                let (title, detail) = if !query.is_empty() {
+                    ("No matching activity", "Try another search.")
                 } else if self.downloads.recent {
-                    "No successful operations yet. Stopped and failed operations appear in Overview."
+                    (
+                        "Nothing updated yet",
+                        "Stopped and failed operations appear in Overview.",
+                    )
                 } else {
-                    "No activity to show. Completed operations will appear here."
-                });
+                    ("No activity yet", "Completed operations appear here.")
+                };
+                empty::list(ui, t, title, detail);
             }
         });
     }
@@ -1108,7 +1086,7 @@ impl Workspace {
             Some("Reuse verified downloads for assets and plugins."),
             |ui| {
                 ui.label("Default cache directory");
-                dialog::folder(ui, &mut self.prefs.fab_cache);
+                dialog::folder(ui, t, &mut self.prefs.fab_cache);
                 let roots = self.prefs.vault_cache_roots();
                 let mut make_default = None;
                 let mut remove_path = None;
@@ -1184,12 +1162,13 @@ impl Workspace {
                         }
                     }
                 }
-                ui.add(buttons::checkbox(
+                toggle(
+                    ui,
+                    t,
                     &mut self.prefs.ask_vault_cache,
                     "Ask which cache to use for Download only",
-                    t,
-                ));
-                ui.label("With multiple locations, choose where each plugin download is saved. Verified download chunks can be reused from every listed cache. Removing a location does not delete its files.");
+                    "With multiple locations, choose where each plugin download is saved. Verified download chunks can be reused from every listed cache. Removing a location does not delete its files.",
+                );
                 ui.horizontal(|ui| {
                     if icon_button(ui, t, "Reset", Icon::Reset) {
                         self.prefs.fab_cache = storage::Preferences::default().fab_cache;
@@ -1251,7 +1230,7 @@ impl Workspace {
             Some("Choose where new engine installations are stored."),
             |ui| {
                 ui.label("Default install directory");
-                dialog::folder(ui, &mut self.prefs.install_root);
+                dialog::folder(ui, t, &mut self.prefs.install_root);
                 ui.label(RichText::new("Plugins install into the engine you select. Assets install into the project you select.").size(14.).color(color(t.muted)));
             },
         );
@@ -1301,10 +1280,11 @@ impl Workspace {
                 );
                 ui.add_enabled_ui(self.prefs.downloads.limit_speed, |ui| {
                     ui.horizontal(|ui| {
-                        ui.add(
-                            DragValue::new(&mut self.prefs.downloads.megabytes_per_second)
-                                .range(0.1..=10000.)
-                                .speed(0.5),
+                        field::number(
+                            ui,
+                            t,
+                            &mut self.prefs.downloads.megabytes_per_second,
+                            0.1..=10000.,
                         );
                         ui.label("MB/s");
                     });

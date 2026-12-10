@@ -36,15 +36,9 @@ pub(super) fn show_with_icon(
         .frame(
             Frame::new()
                 .fill(color(theme.sidebar))
-                .stroke(Stroke::NONE)
                 .corner_radius(7.)
                 .inner_margin(24)
-                .shadow(Shadow {
-                    offset: [0, 10],
-                    blur: 30,
-                    spread: 0,
-                    color: Color32::from_black_alpha(90),
-                }),
+                .shadow(shadow()),
         )
         .show(ctx, |ui| {
             ui.set_width(width);
@@ -55,27 +49,45 @@ pub(super) fn show_with_icon(
             ui.spacing_mut().interact_size.y = 40.;
             ui.spacing_mut().text_edit_width = width;
             let visuals = ui.visuals_mut();
+            *visuals = theme.visuals();
             for widget in [
                 &mut visuals.widgets.inactive,
                 &mut visuals.widgets.hovered,
                 &mut visuals.widgets.active,
             ] {
-                widget.bg_stroke = Stroke::NONE;
                 widget.corner_radius = CornerRadius::same(6);
                 widget.expansion = 0.;
             }
-            visuals.widgets.inactive.bg_stroke = Stroke::new(1., color(theme.border));
-            visuals.widgets.inactive.weak_bg_fill = color(theme.card);
-            visuals.widgets.hovered.weak_bg_fill = color([234, 189, 93]);
-            visuals.widgets.active.weak_bg_fill = color([234, 189, 93]);
             let start = ui.cursor().min;
-            let (header, _) = ui.allocate_exact_size(vec2(width, 76.), Sense::hover());
+            let subtitle_text = ui.painter().layout(
+                subtitle.to_owned(),
+                FontId::proportional(16.),
+                color(theme.muted),
+                width - 100.,
+            );
+            // A subtitle of several lines pushes the body down.
+            let height = (45. + subtitle_text.size().y + 12.).max(76.);
+            let (header, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
             if let Some(icon) = icon {
                 ui.painter().image(
                     icon,
                     Rect::from_min_size(start + vec2(0., 6.), vec2(48., 48.)),
                     Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
                     color(theme.logo),
+                );
+            } else if [
+                "library-folders",
+                "project-categories",
+                "add-project-category",
+            ]
+            .contains(&id)
+            {
+                downloads::draw_icon(
+                    ui,
+                    theme,
+                    Icon::Folder,
+                    Rect::from_min_size(start + vec2(2., 4.), Vec2::splat(38.)),
+                    theme.text,
                 );
             } else if title == "Install to engine" || title == "Download plugin" {
                 let p = start + vec2(6., 14.);
@@ -116,43 +128,20 @@ pub(super) fn show_with_icon(
                 FontId::new(26., FontFamily::Name("semibold".into())),
                 color(theme.text),
             );
-            let subtitle_text = ui.painter().layout(
-                subtitle.to_owned(),
-                FontId::proportional(16.),
-                color(theme.muted),
-                width - 100.,
-            );
             ui.painter()
                 .galley(start + vec2(62., 45.), subtitle_text, color(theme.muted));
-            let x = Rect::from_min_size(pos2(header.right() - 28., header.top()), vec2(28., 28.));
-            let hover = ui.interact(x, Id::new((id, "close")), Sense::click());
-            hover_help(&hover, "Close");
-            let col = color(if hover.hovered() {
-                theme.text
-            } else {
-                theme.muted
-            });
-            ui.painter().line_segment(
-                [x.min + vec2(6., 6.), x.max - vec2(6., 6.)],
-                Stroke::new(2., col),
+            let x = Rect::from_center_size(
+                pos2(header.right() - 14., header.top() + 14.),
+                Vec2::splat(CLOSE_SIZE),
             );
-            ui.painter().line_segment(
-                [
-                    pos2(x.left() + 6., x.bottom() - 6.),
-                    pos2(x.right() - 6., x.top() + 6.),
-                ],
-                Stroke::new(2., col),
-            );
-            close = hover
-                .clone()
-                .on_hover_cursor(CursorIcon::PointingHand)
-                .clicked();
+            close = close_button(ui, theme, x, Id::new((id, "close"))).clicked();
             // Scroll areas round their content to pixels and can report a slightly
             // wider layout. Keep that width out of the centered modal's measurement.
             let bounds = ui.available_rect_before_wrap();
             let mut body_ui = ui.new_child(UiBuilder::new().max_rect(bounds));
             body_ui.shrink_clip_rect(Rect::from_x_y_ranges(
-                bounds.x_range(),
+                // Room for controls whose edge rounds to the next pixel.
+                bounds.x_range().expand(2.),
                 ui.clip_rect().y_range(),
             ));
             AppScrollArea::vertical(theme)
@@ -168,6 +157,65 @@ pub(super) fn show_with_icon(
     if close || response.should_close() {
         *open = false;
     }
+}
+
+pub(super) fn shadow() -> Shadow {
+    Shadow {
+        offset: [0, 10],
+        blur: 30,
+        spread: 0,
+        color: Color32::from_black_alpha(90),
+    }
+}
+/// Outlined puzzle piece, in the line style of the other dialog icons.
+pub(super) fn puzzle_icon(ui: &Ui, origin: Pos2, theme: &Theme) {
+    let arc = |x: f32, y: f32, from: f32, to: f32| {
+        (0..=16).map(move |step| {
+            let angle = (from + (to - from) * step as f32 / 16.).to_radians();
+            origin + vec2(x, y) + 4.6 * vec2(angle.cos(), angle.sin())
+        })
+    };
+    let corner = |x: f32, y: f32| std::iter::once(origin + vec2(x, y));
+    // Tabs on the top and left edges, and a socket in the bottom edge.
+    let points = arc(20., 7., 139.4, 400.6)
+        .chain(corner(32., 10.))
+        .chain(corner(32., 34.))
+        .chain(arc(20., 31., 40.6, -220.6))
+        .chain(corner(8., 34.))
+        .chain(arc(5., 22., 49.4, 310.6))
+        .chain(corner(8., 10.))
+        .collect();
+    ui.painter().add(Shape::closed_line(
+        points,
+        Stroke::new(2., color(theme.text)),
+    ));
+}
+
+pub(super) const CLOSE_SIZE: f32 = 32.;
+/// The close button of every dialog, with a rounded background while hovered.
+pub(super) fn close_button(ui: &Ui, theme: &Theme, rect: Rect, id: Id) -> Response {
+    let response = ui.interact(rect, id, Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), "Close"));
+    hover_help(&response, "Close");
+    let fill = match buttons::state(&response) {
+        buttons::ButtonState::Default if response.has_focus() => buttons::ButtonState::Hover,
+        state => state,
+    };
+    if fill != buttons::ButtonState::Default {
+        let hover = theme.control();
+        ui.painter().rect_filled(
+            rect,
+            BUTTON_RADIUS,
+            color(fill.fill_with(theme.panel, hover)),
+        );
+    }
+    let stroke = Stroke::new(2., color(theme.muted));
+    let icon = Rect::from_center_size(rect.center(), Vec2::splat(16.));
+    ui.painter()
+        .line_segment([icon.left_top(), icon.right_bottom()], stroke);
+    ui.painter()
+        .line_segment([icon.right_top(), icon.left_bottom()], stroke);
+    response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
 pub(super) fn hover_help(response: &Response, text: impl Into<WidgetText>) {
@@ -190,55 +238,17 @@ pub(super) fn footer(ui: &mut Ui, theme: &Theme, label: &str, enabled: bool, dan
         vec2(ui.available_width(), COMPACT_BUTTON_HEIGHT),
         Layout::right_to_left(Align::Center),
         |ui| {
-            let action = if danger {
-                ui.scope(|ui| {
-                    ui.spacing_mut().button_padding = vec2(buttons::HORIZONTAL_PADDING, 5.);
-                    ui.spacing_mut().interact_size.y = COMPACT_BUTTON_HEIGHT;
-                    let fill = color(if enabled { theme.danger } else { theme.button });
-                    let widgets = &mut ui.visuals_mut().widgets;
-                    for widget in [
-                        &mut widgets.inactive,
-                        &mut widgets.hovered,
-                        &mut widgets.active,
-                        &mut widgets.noninteractive,
-                    ] {
-                        widget.weak_bg_fill = fill;
-                    }
-                    ui.add_enabled(
-                        enabled,
-                        buttons::secondary_button(
-                            RichText::new(label)
-                                .font(buttons::primary_font(1.))
-                                .color(color(theme.on_accent)),
-                        )
-                        .stroke(Stroke::NONE)
-                        .corner_radius(BUTTON_RADIUS)
-                        .min_size(vec2(150., COMPACT_BUTTON_HEIGHT)),
-                    )
-                })
-                .inner
+            let button = if danger {
+                buttons::danger_button(label, theme)
             } else {
-                ui.add_enabled(
-                    enabled,
-                    primary_button(label, theme).min_size(vec2(150., COMPACT_BUTTON_HEIGHT)),
-                )
-            }
-            .on_hover_cursor(CursorIcon::PointingHand)
-            .clicked();
-            let cancel = ui
-                .scope(|ui| {
-                    ui.spacing_mut().button_padding = vec2(buttons::HORIZONTAL_PADDING, 5.);
-                    ui.spacing_mut().interact_size.y = COMPACT_BUTTON_HEIGHT;
-                    ui.add(
-                        buttons::secondary_button(
-                            RichText::new("Cancel")
-                                .font(FontId::proportional(COMPACT_BUTTON_FONT_SIZE)),
-                        )
-                        .min_size(vec2(120., COMPACT_BUTTON_HEIGHT))
-                        .corner_radius(BUTTON_RADIUS),
-                    )
-                })
-                .inner;
+                primary_button(label, theme)
+            };
+            let action = ui
+                .add_enabled(enabled, button.min_size(vec2(150., COMPACT_BUTTON_HEIGHT)))
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .clicked();
+            let cancel =
+                ui.add(buttons::cancel_button(theme).min_size(vec2(120., COMPACT_BUTTON_HEIGHT)));
             if cancel.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                 ui.close();
             }
@@ -249,21 +259,23 @@ pub(super) fn footer(ui: &mut Ui, theme: &Theme, label: &str, enabled: bool, dan
 }
 
 pub(super) fn info(ui: &mut Ui, theme: &Theme, label: &str, value: &str) {
-    Frame::new()
-        .fill(color(theme.card))
-        .stroke(Stroke::new(1., color(theme.border)))
-        .corner_radius(6.)
-        .inner_margin(16)
-        .show(ui, |ui| {
-            ui.set_width((ui.available_width() - 2.).max(100.));
-            ui.label(RichText::new(label).color(color(theme.muted)));
-            ui.add(Label::new(RichText::new(display_path(value)).monospace().size(14.)).wrap());
-        });
+    card_frame(theme).inner_margin(16).show(ui, |ui| {
+        ui.set_width((ui.available_width() - 2.).max(100.));
+        ui.label(RichText::new(label).color(color(theme.muted)));
+        ui.add(
+            Label::new(
+                RichText::new(display_path(value).replace('/', "\\"))
+                    .monospace()
+                    .size(14.),
+            )
+            .wrap(),
+        );
+    });
 }
 
-pub(super) fn folder(ui: &mut Ui, value: &mut String) {
+pub(super) fn folder(ui: &mut Ui, theme: &Theme, value: &mut String) {
     ui.horizontal(|ui| {
-        path_input(ui, value, ui.available_width() - 112.);
+        path_input(ui, theme, value, ui.available_width() - 112.);
         if ui
             .add_sized(
                 [100., COMPACT_BUTTON_HEIGHT],
@@ -289,14 +301,9 @@ pub(super) fn display_path(value: &str) -> String {
     }
 }
 
-pub(super) fn path_input(ui: &mut Ui, value: &mut String, width: f32) -> Response {
+pub(super) fn path_input(ui: &mut Ui, theme: &Theme, value: &mut String, width: f32) -> Response {
     let mut display = display_path(value);
-    let response = ui.add_sized(
-        [width, 40.],
-        TextEdit::singleline(&mut display)
-            .margin(vec2(12., 8.))
-            .vertical_align(Align::Center),
-    );
+    let response = ui.add(field::text(theme, &mut display, width));
     if response.changed() {
         *value = display;
     }
@@ -375,6 +382,36 @@ mod tests {
                     .expect("dialog title");
                 assert_eq!(*settled.get_or_insert(title), title, "frame {frame}");
             }
+        }
+    }
+
+    #[test]
+    fn close_button_shows_a_background_only_while_hovered() {
+        use super::*;
+
+        let theme = Theme::dark().dialog_theme();
+        let rect = Rect::from_min_size(pos2(20., 20.), Vec2::splat(CLOSE_SIZE));
+        for (pointer, expected) in [(pos2(200., 200.), false), (rect.center(), true)] {
+            let ctx = Context::default();
+            let mut painted = false;
+            for _ in 0..3 {
+                let output = ctx.run(
+                    RawInput {
+                        events: vec![Event::PointerMoved(pointer)],
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        CentralPanel::default().show(ctx, |ui| {
+                            close_button(ui, &theme, rect, Id::new("close"));
+                        });
+                    },
+                );
+                painted = output.shapes.iter().any(|shape| {
+                    matches!(&shape.shape, Shape::Rect(r)
+                        if r.rect == rect && r.fill == Color32::from_rgb(65, 65, 69))
+                });
+            }
+            assert_eq!(painted, expected);
         }
     }
 

@@ -47,6 +47,10 @@ impl PluginWork {
         self.check_total = count;
         self.status = "Checking plugin updates…".into();
     }
+    // Render-only removal prompt. Nothing is removed without a click.
+    pub(super) fn preview_remove(&mut self, engine: &Installation, plugin: Option<&Plugin>) {
+        self.confirm = plugin.map(|plugin| (engine.clone(), plugin.clone()));
+    }
     pub(super) fn is_updating(&self, engine: &str, plugin: &Plugin) -> bool {
         self.updating
             .contains(&(engine.to_owned(), plugin.descriptor.clone()))
@@ -92,10 +96,9 @@ impl PluginWork {
         ui: &mut Ui,
         theme: &Theme,
         textures: &HashMap<String, TextureHandle>,
-        bordered: bool,
     ) {
         if let Some(p) = self.snapshot() {
-            self.activity.show(ui, theme, &p, textures, bordered);
+            self.activity.show(ui, theme, &p, textures);
             if let Some(control) = &self.update_control {
                 let label = if control.stopping() {
                     "Stopping…"
@@ -372,21 +375,20 @@ impl Workspace {
             &self.theme.clone(),
             "remove-plugin",
             "Remove plugin",
-            "Remove this plugin from the selected engine.",
+            &format!("{} from Unreal Engine {}", plugin.name, engine.version),
             &mut open,
             |ui| {
-                ui.label(format!("Remove {} from Unreal Engine {}? Projects that depend on it will need it reinstalled.",plugin.name,engine.version));
                 dialog::info(
                     ui,
                     &self.theme,
                     "Plugin folder",
                     &plugin.descriptor.parent().unwrap().display().to_string(),
                 );
-                ui.label("The plugin files will be deleted from this engine. Projects and other engine versions are unaffected.");
+                ui.label("This folder will be deleted. Projects that use the plugin will need it installed again.");
                 yes = dialog::footer(
                     ui,
                     &self.theme,
-                    "Remove plugin",
+                    "Remove",
                     self.plugin_work.rx.is_none() && !self.transfer.busy(),
                     true,
                 );
@@ -455,150 +457,125 @@ impl Workspace {
             .frame(
                 Frame::new()
                     .fill(color(t.sidebar))
-                    .stroke(Stroke::NONE)
-                    .corner_radius(10.)
-                    .inner_margin(24),
+                    .corner_radius(7.)
+                    .inner_margin(24)
+                    .shadow(dialog::shadow()),
             )
             .show(ctx, |ui| {
                 ui.set_width(width);
+                *ui.visuals_mut() = t.visuals();
                 ui.spacing_mut().item_spacing =
                     vec2(12., if self.plugin_work.mutating { 8. } else { 12. });
                 ui.spacing_mut().button_padding = vec2(12., 5.);
                 ui.spacing_mut().interact_size.y = COMPACT_BUTTON_HEIGHT;
                 ui.style_mut().override_font_id = Some(FontId::proportional(16.));
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("Engine plugins")
-                            .size(27.)
-                            .strong()
-                            .color(ui.visuals().text_color()),
-                    );
-                    ui.add_enabled_ui(!self.plugin_work.mutating, |ui| {
-                        AppComboBox::new(&self.theme, "plugin-dialog-engine")
-                            .selected_text(format!("UE {}", engine.version))
-                            .width(130.)
-                            .show_ui(ui, |ui| {
-                                for (i, e) in self.engines.iter().enumerate() {
-                                    buttons::selectable_value(
-                                        ui,
-                                        &mut next,
-                                        i,
-                                        format!("UE {}", e.version),
-                                    );
-                                }
-                            });
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let close_button = ui
-                            .add(plugin_button("").min_size(Vec2::splat(COMPACT_BUTTON_HEIGHT)))
-                            .on_hover_cursor(CursorIcon::PointingHand)
-                            .on_hover_text("Close");
-                        close_button.widget_info(|| {
-                            WidgetInfo::labeled(WidgetType::Button, close_button.enabled(), "Close")
+                let (header, _) = ui.allocate_exact_size(vec2(width, 68.), Sense::hover());
+                let center = header.top() + 20.;
+                dialog::puzzle_icon(ui, header.min + vec2(2., 3.), &t);
+                let title = ui.painter().layout_no_wrap(
+                    "Engine plugins".into(),
+                    FontId::new(26., FontFamily::Name("semibold".into())),
+                    color(t.text),
+                );
+                let title = buttons::centered_galley(ui, title);
+                let title_right = header.left() + 62. + title.size().x;
+                ui.painter().galley(
+                    pos2(header.left() + 62., center - title.size().y / 2.),
+                    title,
+                    color(t.text),
+                );
+                ui.painter().text(
+                    pos2(header.left() + 62., header.top() + 54.),
+                    Align2::LEFT_CENTER,
+                    format!(
+                        "Manage plugins installed for Unreal Engine {}.",
+                        engine.version
+                    ),
+                    FontId::proportional(16.),
+                    color(t.muted),
+                );
+                // One centered row for the version list and the header actions.
+                let mut controls = ui.new_child(
+                    UiBuilder::new()
+                        .max_rect(Rect::from_min_max(
+                            pos2(title_right + 16., center - COMPACT_BUTTON_HEIGHT / 2.),
+                            pos2(header.right(), center + COMPACT_BUTTON_HEIGHT / 2.),
+                        ))
+                        .layout(Layout::left_to_right(Align::Center)),
+                );
+                controls.add_enabled_ui(!self.plugin_work.mutating, |ui| {
+                    AppComboBox::new(&self.theme, "plugin-dialog-engine")
+                        .selected_text(format!("UE {}", engine.version))
+                        .width(130.)
+                        .show_ui(ui, |ui| {
+                            for (i, e) in self.engines.iter().enumerate() {
+                                buttons::selectable_value(
+                                    ui,
+                                    &mut next,
+                                    i,
+                                    format!("UE {}", e.version),
+                                );
+                            }
                         });
-                        let icon =
-                            Rect::from_center_size(close_button.rect.center(), Vec2::splat(14.));
-                        let stroke =
-                            Stroke::new(2., ui.style().interact(&close_button).fg_stroke.color);
-                        ui.painter()
-                            .line_segment([icon.left_top(), icon.right_bottom()], stroke);
-                        ui.painter()
-                            .line_segment([icon.right_top(), icon.left_bottom()], stroke);
-                        close |= close_button.clicked();
-                        if ui
+                });
+                controls.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let (rect, _) =
+                        ui.allocate_exact_size(Vec2::splat(dialog::CLOSE_SIZE), Sense::hover());
+                    close |= dialog::close_button(ui, &t, rect, Id::new("engine-plugins-close"))
+                        .clicked();
+                    if ui
+                        .add_enabled(
+                            !busy && self.plugin_work.rx.is_none(),
+                            buttons::neutral_button("Plugin backups", &t),
+                        )
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        self.open_plugin_backups(engine.clone(), ctx.clone());
+                    }
+                    if !updates.is_empty()
+                        && ui
                             .add_enabled(
                                 !busy && self.plugin_work.rx.is_none(),
-                                plugin_button("Plugin backups"),
+                                primary_button(format!("Update all ({})", updates.len()), &t),
                             )
                             .on_hover_cursor(CursorIcon::PointingHand)
                             .clicked()
-                        {
-                            self.open_plugin_backups(engine.clone(), ctx.clone());
-                        }
-                        if !updates.is_empty()
-                            && ui
-                                .add_enabled(
-                                    !busy && self.plugin_work.rx.is_none(),
-                                    primary_button(format!("Update all ({})", updates.len()), &t),
-                                )
-                                .on_hover_cursor(CursorIcon::PointingHand)
-                                .clicked()
-                        {
-                            self.run_plugin_updates(updates.clone(), ctx.clone());
-                        }
-                    });
+                    {
+                        self.run_plugin_updates(updates.clone(), ctx.clone());
+                    }
                 });
-                ui.label(
-                    RichText::new(format!(
-                        "Manage plugins installed for Unreal Engine {}.",
-                        engine.version
-                    ))
-                    .color(color(t.muted)),
-                );
-                ui.add_space(4.);
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 12.;
-                    for (flag, label, tab_width) in [
-                        (false, format!("Installed ({})", self.plugins.len()), 122.),
+                    ui.spacing_mut().item_spacing.x = 8.;
+                    for (flag, label) in [
+                        (false, format!("Installed ({})", self.plugins.len())),
                         (
                             true,
                             format!(
                                 "Updates ({})",
                                 checked.iter().filter(|row| row.has_update()).count()
                             ),
-                            112.,
                         ),
                     ] {
                         let selected = self.plugin_updates_only == flag;
-                        let (rect, response) = ui.allocate_exact_size(
-                            vec2(tab_width, COMPACT_BUTTON_HEIGHT),
-                            Sense::click(),
-                        );
-                        response.widget_info(|| {
-                            WidgetInfo::selected(
-                                WidgetType::SelectableLabel,
-                                true,
-                                selected,
-                                &label,
-                            )
-                        });
-                        ui.painter().text(
-                            rect.center() - vec2(0., 2.),
-                            Align2::CENTER_CENTER,
-                            &label,
-                            FontId::proportional(COMPACT_BUTTON_FONT_SIZE),
-                            color(if selected || response.hovered() {
-                                t.text
-                            } else {
-                                t.muted
-                            }),
-                        );
-                        if selected {
-                            ui.painter().rect_filled(
-                                Rect::from_min_max(
-                                    pos2(rect.left(), rect.bottom() - 3.),
-                                    rect.right_bottom(),
-                                ),
-                                0.,
-                                color(t.accent),
-                            );
-                        }
-                        if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                        if buttons::tab(ui, &t, selected, label, 0.).clicked() {
                             self.plugin_updates_only = flag;
                         }
                     }
-                    search_field(
+                    ui.add_space(8.);
+                    ui.spacing_mut().item_spacing.x = 12.;
+                    let search_width = ui.available_width() - 150. - 174. - 2. * 12.;
+                    field::search(
                         ui,
                         &mut self.plugin_search,
                         "Search plugins...",
-                        (width - 606.).max(150.),
+                        search_width.max(150.),
                         &t,
-                        1.,
                     );
                     if ui
                         .add_enabled(
                             !busy && self.plugin_work.rx.is_none(),
-                            plugin_button("↻  Check updates")
+                            buttons::neutral_button("↻  Check updates", &t)
                                 .min_size(vec2(150., COMPACT_BUTTON_HEIGHT)),
                         )
                         .on_hover_cursor(CursorIcon::PointingHand)
@@ -619,104 +596,96 @@ impl Workspace {
                         close = true;
                     }
                 });
-                ui.separator();
-                let table_width = width - 12.;
-                let columns = [
-                    0.,
-                    table_width * 0.32,
-                    table_width * 0.43,
-                    table_width * 0.54,
-                    table_width - 248.,
-                ];
-                let (header, _) = ui.allocate_exact_size(vec2(table_width, 26.), Sense::hover());
-                for (i, label) in ["Plugin", "Installed", "Available", "Status", "Actions"]
+                let search = self.plugin_search.to_lowercase();
+                let rows: Vec<_> = self
+                    .plugins
                     .iter()
-                    .enumerate()
-                {
-                    ui.painter().text(
-                        header.min + vec2(columns[i] + 8., 13.),
-                        Align2::LEFT_CENTER,
-                        label,
-                        FontId::proportional(15.),
-                        color(t.muted),
-                    );
-                }
-                let rows = self.plugins.clone();
-                let mut shown = 0;
+                    .map(|p| {
+                        let checked = checked
+                            .iter()
+                            .find(|i| i.plugin.descriptor == p.descriptor)
+                            .cloned();
+                        (p.clone(), checked)
+                    })
+                    .filter(|(p, checked)| {
+                        p.name.to_lowercase().contains(&search)
+                            && (!self.plugin_updates_only
+                                || checked.as_ref().is_some_and(|c| c.has_update()))
+                    })
+                    .collect();
+                let (reserved, minimum) = if self.plugin_work.mutating {
+                    (540., 58.)
+                } else {
+                    (340., 120.)
+                };
                 let list_area = AppScrollArea::vertical(&t)
                     .id_salt("plugin-dialog-list")
-                    .max_height(
-                        (ctx.content_rect().height()
-                            - if self.plugin_work.mutating {
-                                570.
-                            } else {
-                                520.
-                            })
-                        .clamp(if self.plugin_work.mutating { 58. } else { 120. }, 400.),
-                    )
+                    .max_height((ctx.content_rect().height() - reserved).clamp(minimum, 560.))
                     .auto_shrink([false, true])
+                    .inner_margin(scrollbar::GRID_MARGIN)
                     .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 0.;
                         // Keep room for the spinner and wrapped status even with no rows.
-                        ui.set_min_height(if self.plugin_work.mutating { 58. } else { 120. });
-                        let mut row_borders = Vec::new();
-                        for p in rows {
-                            let checked = checked
-                                .iter()
-                                .find(|i| i.plugin.descriptor == p.descriptor)
-                                .cloned();
-                            let update = checked.as_ref().and_then(|i| i.update.clone());
-                            if !p
-                                .name
-                                .to_lowercase()
-                                .contains(&self.plugin_search.to_lowercase())
-                                || (self.plugin_updates_only
-                                    && !checked.as_ref().is_some_and(|c| c.has_update()))
-                            {
-                                continue;
+                        ui.set_min_height(minimum);
+                        ui.spacing_mut().item_spacing.y = PLUGIN_CARD_GAP;
+                        let column = (ui.available_width() - 16.) / 2.;
+                        let mut pair = Rect::NOTHING;
+                        // Versions share one column on every card, just past the longest one.
+                        let version_width = |label: &str, version: &str| {
+                            let text = format!("{label}{}", plugins::display_version(version));
+                            ui.painter()
+                                .layout_no_wrap(text, FontId::proportional(14.), Color32::WHITE)
+                                .size()
+                                .x
+                                .ceil()
+                        };
+                        let installed_width = rows
+                            .iter()
+                            .map(|(p, _)| version_width("Installed: ", &p.version))
+                            .fold(0., f32::max);
+                        let available_width = rows
+                            .iter()
+                            .filter_map(|(_, c)| c.as_ref()?.available_version.as_deref())
+                            .map(|version| version_width("Available: ", version))
+                            .fold(0., f32::max);
+                        // Card padding and the three action buttons, with their gaps.
+                        let version_space =
+                            column - 32. - 2. * (COMPACT_BUTTON_HEIGHT + 8.) - 84. - 8.;
+                        let stack = installed_width + VERSION_GAP + available_width > version_space;
+                        for (index, (p, checked)) in rows.iter().enumerate() {
+                            // Allocate each pair of cards once; card and button layouts must
+                            // not move the list cursor or change the next pair's bounds.
+                            if index % 2 == 0 {
+                                pair = ui
+                                    .allocate_exact_size(
+                                        vec2(ui.available_width(), PLUGIN_CARD_HEIGHT),
+                                        Sense::hover(),
+                                    )
+                                    .0;
                             }
-                            shown += 1;
-                            let (row, _) =
-                                ui.allocate_exact_size(vec2(table_width, 64.), Sense::hover());
-                            // Allocate the row once; cell and button layouts must not move
-                            // the list cursor or change the next row's bounds.
-                            let mut row_ui = ui.new_child(
+                            let card = Rect::from_min_size(
+                                pair.min + vec2((index % 2) as f32 * (column + 16.), 0.),
+                                vec2(column, PLUGIN_CARD_HEIGHT),
+                            );
+                            let mut card_ui = ui.new_child(
                                 UiBuilder::new()
-                                    .id_salt(("plugin-row", &p.descriptor))
-                                    .max_rect(row)
+                                    .id_salt(("plugin-card", &p.descriptor))
+                                    .max_rect(card)
                                     .layout(Layout::left_to_right(Align::Center)),
                             );
-                            // Apply the disabled appearance once to the entire row,
+                            // Apply the disabled appearance once to the entire card,
                             // including custom-painted icons, text and status dots.
                             if busy || self.plugin_work.rx.is_some() {
-                                row_ui.disable();
+                                card_ui.disable();
                             }
-                            let ui = &mut row_ui;
-                            let hovered = ui.is_enabled() && ui.rect_contains_pointer(row);
+                            let ui = &mut card_ui;
+                            let hovered = ui.is_enabled() && ui.rect_contains_pointer(card);
                             let has_update = checked.as_ref().is_some_and(|c| c.has_update());
-                            if has_update {
-                                let tint = color(t.warning).gamma_multiply(if hovered {
-                                    0.13
-                                } else {
-                                    0.07
-                                });
-                                ui.painter().rect_filled(row, 4., tint);
-                                ui.painter().rect_stroke(
-                                    row,
-                                    4.,
-                                    Stroke::new(1., color(t.warning).gamma_multiply(0.22)),
-                                    StrokeKind::Inside,
-                                );
-                                ui.painter().rect_filled(
-                                    Rect::from_min_size(row.min, vec2(3., row.height())),
-                                    2.,
-                                    color(t.warning),
-                                );
-                            } else if hovered {
-                                ui.painter().rect_filled(row, 0., table_row_hover_color(&t));
-                            }
-                            let image_rect =
-                                Rect::from_min_size(row.min + vec2(12., 12.5), vec2(39., 39.));
+                            paint_card(ui, &t, card, CARD_RADIUS, hovered, has_update);
+                            let inner = card.shrink2(vec2(16., 12.));
+                            let image_rect = Rect::from_min_size(inner.min, Vec2::splat(40.));
+                            // Plugin icons are often white on transparent.
+                            ui.painter()
+                                .rect_filled(image_rect, 5., Color32::from_rgb(24, 24, 27));
                             let key = p.descriptor.to_string_lossy().into_owned();
                             if let Some(tex) = self.textures.get(&key) {
                                 ui.painter().image(
@@ -726,45 +695,14 @@ impl Workspace {
                                     Color32::WHITE,
                                 );
                             } else {
-                                ui.painter().rect_filled(image_rect, 5., color(t.selection));
                                 ui.painter().text(
                                     image_rect.center(),
                                     Align2::CENTER_CENTER,
                                     "P",
                                     FontId::proportional(18.),
-                                    color(t.muted),
+                                    Color32::LIGHT_GRAY,
                                 );
                             }
-                            let cell = |start: f32, end: f32| {
-                                Rect::from_min_max(
-                                    row.min + vec2(start + 8., 10.),
-                                    pos2(row.left() + end - 8., row.bottom() - 10.),
-                                )
-                            };
-                            plugin_cell(
-                                ui,
-                                cell(53., columns[1]),
-                                RichText::new(&p.name)
-                                    .strong()
-                                    .color(ui.visuals().text_color()),
-                                &p.name,
-                            );
-                            plugin_cell(
-                                ui,
-                                cell(columns[1], columns[2]),
-                                RichText::new(plugins::display_version(&p.version)),
-                                &p.version,
-                            );
-                            let available = checked
-                                .as_ref()
-                                .and_then(|c| c.available_version.as_deref())
-                                .unwrap_or("-");
-                            plugin_cell(
-                                ui,
-                                cell(columns[2], columns[3]),
-                                RichText::new(plugins::display_version(available)),
-                                available,
-                            );
                             let detail = checked
                                 .as_ref()
                                 .map(|i| i.status_detail())
@@ -773,42 +711,115 @@ impl Workspace {
                                 .as_ref()
                                 .map(|item| item.status_label())
                                 .unwrap_or("Not checked");
-                            let col = if checked.as_ref().is_some_and(|c| c.has_update()) {
+                            let col = if has_update {
                                 t.warning
                             } else if matches!(status, "Up to date" | "Installed newer") {
                                 t.success
                             } else {
                                 t.muted
                             };
-                            let status_rect = cell(columns[3], columns[4]);
+                            let status_width = ui
+                                .painter()
+                                .layout_no_wrap(
+                                    status.into(),
+                                    FontId::proportional(14.),
+                                    color(col),
+                                )
+                                .size()
+                                .x
+                                .ceil()
+                                + 1.;
+                            let status_rect = Rect::from_min_max(
+                                pos2(inner.right() - status_width, image_rect.top()),
+                                pos2(inner.right(), image_rect.bottom()),
+                            );
                             ui.painter().circle_filled(
-                                pos2(status_rect.left() + 4., row.center().y),
+                                pos2(status_rect.left() - 10., status_rect.center().y + 1.),
                                 4.,
                                 color(col),
                             );
                             plugin_cell(
                                 ui,
-                                Rect::from_min_max(
-                                    status_rect.min + vec2(16., 0.),
-                                    status_rect.max,
-                                ),
-                                RichText::new(status).color(color(col)),
+                                status_rect,
+                                RichText::new(status).size(14.).color(color(col)),
                                 detail,
                             );
-                            let action = cell(columns[4], table_width);
-                            let folder_rect = Rect::from_min_size(
-                                pos2(
-                                    action.right() - COMPACT_BUTTON_HEIGHT,
-                                    row.center().y - COMPACT_BUTTON_HEIGHT / 2.,
+                            plugin_cell(
+                                ui,
+                                Rect::from_min_max(
+                                    pos2(image_rect.right() + 14., image_rect.top()),
+                                    pos2(status_rect.left() - 26., image_rect.bottom()),
                                 ),
+                                RichText::new(&p.name)
+                                    .font(FontId::new(16., FontFamily::Name("semibold".into())))
+                                    .color(color(t.text)),
+                                &p.name,
+                            );
+                            let divider = image_rect.bottom() + 10.;
+                            ui.painter().hline(
+                                inner.x_range(),
+                                divider,
+                                Stroke::new(1., color(t.outline())),
+                            );
+
+                            let buttons_top = inner.bottom() - COMPACT_BUTTON_HEIGHT;
+                            let folder_rect = Rect::from_min_size(
+                                pos2(inner.right() - COMPACT_BUTTON_HEIGHT, buttons_top),
                                 Vec2::splat(COMPACT_BUTTON_HEIGHT),
                             );
-                            let button_width = (action.width() - COMPACT_BUTTON_HEIGHT - 16.) / 2.;
-                            let update_rect = Rect::from_min_size(
-                                pos2(action.left(), row.center().y - COMPACT_BUTTON_HEIGHT / 2.),
-                                vec2(button_width, COMPACT_BUTTON_HEIGHT),
+                            let remove_rect = Rect::from_min_size(
+                                pos2(folder_rect.left() - 8. - COMPACT_BUTTON_HEIGHT, buttons_top),
+                                Vec2::splat(COMPACT_BUTTON_HEIGHT),
                             );
-                            let remove_rect = update_rect.translate(vec2(button_width + 8., 0.));
+                            let update_rect = Rect::from_min_size(
+                                pos2(remove_rect.left() - 8. - 84., buttons_top),
+                                vec2(84., COMPACT_BUTTON_HEIGHT),
+                            );
+                            let update = checked.as_ref().and_then(|i| i.update.clone());
+                            let versions = Rect::from_min_max(
+                                pos2(inner.left(), buttons_top),
+                                pos2(
+                                    if update.is_some() {
+                                        update_rect.left()
+                                    } else {
+                                        remove_rect.left()
+                                    } - 8.,
+                                    inner.bottom(),
+                                ),
+                            );
+                            let available = checked
+                                .as_ref()
+                                .and_then(|c| c.available_version.as_deref())
+                                .unwrap_or("\u{2014}");
+                            // Narrow columns stack the versions, so an Update button still fits.
+                            let (installed_rect, available_rect, size) = if stack {
+                                let (top, bottom) = versions.split_top_bottom_at_fraction(0.5);
+                                (top, bottom, 13.)
+                            } else {
+                                let (left, right) = versions
+                                    .split_left_right_at_x(versions.left() + installed_width);
+                                (left, right.with_min_x(right.left() + VERSION_GAP), 14.)
+                            };
+                            for (rect, label, version) in [
+                                (installed_rect, "Installed: ", p.version.as_str()),
+                                (available_rect, "Available: ", available),
+                            ] {
+                                let mut job = egui::text::LayoutJob::default();
+                                for (text, tint) in [
+                                    (label.to_owned(), t.muted),
+                                    (plugins::display_version(version).to_string(), t.text),
+                                ] {
+                                    job.append(
+                                        &text,
+                                        0.,
+                                        egui::TextFormat::simple(
+                                            FontId::proportional(size),
+                                            color(tint),
+                                        ),
+                                    );
+                                }
+                                plugin_cell(ui, rect, job, version);
+                            }
                             if let Some(update) = update {
                                 let response = ui
                                     .scope(|ui| ui.put(update_rect, primary_button("Update", &t)))
@@ -820,41 +831,17 @@ impl Workspace {
                             }
                             let folder = ui
                                 .add_enabled_ui(!self.demo || !ui.is_enabled(), |ui| {
-                                    ui.put(folder_rect, plugin_button(""))
+                                    buttons::icon_action(
+                                        ui,
+                                        &t,
+                                        folder_rect,
+                                        Icon::Folder,
+                                        false,
+                                        "Open installed plugin folder",
+                                    )
                                 })
-                                .inner
-                                .on_hover_cursor(CursorIcon::PointingHand);
-                            folder.widget_info(|| {
-                                egui::WidgetInfo::labeled(
-                                    egui::WidgetType::Button,
-                                    folder.enabled(),
-                                    "Open installed plugin folder",
-                                )
-                            });
-                            let icon = Canvas {
-                                origin: folder_rect.min,
-                                width: COMPACT_BUTTON_HEIGHT,
-                                height: COMPACT_BUTTON_HEIGHT,
-                                sx: 1.,
-                                sy: 1.,
-                                theme: t.clone(),
-                            };
-                            icon.icon(
-                                ui,
-                                Icon::Folder,
-                                7.,
-                                7.,
-                                18.,
-                                if folder.hovered() {
-                                    SIDEBAR_ON_HIGHLIGHT
-                                } else {
-                                    t.muted
-                                },
-                            );
-                            if folder
-                                .on_hover_text("Open installed plugin folder")
-                                .clicked()
-                            {
+                                .inner;
+                            if folder.clicked() {
                                 if let Some(path) = p.descriptor.parent() {
                                     if let Err(error) =
                                         platform::open_external(&path.to_string_lossy())
@@ -863,54 +850,28 @@ impl Workspace {
                                     }
                                 }
                             }
-                            let remove = ui
-                                .scope(|ui| {
-                                    let widgets = &mut ui.visuals_mut().widgets;
-                                    widgets.inactive.fg_stroke.color = color(t.danger);
-                                    for widget in [&mut widgets.hovered, &mut widgets.active] {
-                                        widget.weak_bg_fill = color(t.danger);
-                                        widget.bg_fill = color(t.danger);
-                                        widget.fg_stroke.color = Color32::WHITE;
-                                    }
-                                    ui.put(
-                                        remove_rect,
-                                        plugin_button("Remove")
-                                            .stroke(Stroke::new(1., color(t.danger))),
-                                    )
-                                })
-                                .inner
-                                .on_hover_cursor(CursorIcon::PointingHand);
+                            let remove = buttons::icon_action(
+                                ui,
+                                &t,
+                                remove_rect,
+                                Icon::Trash,
+                                true,
+                                &format!("Remove {}", p.name),
+                            );
                             if remove.clicked() {
                                 self.plugin_work.confirm = Some((engine.clone(), p.clone()));
                             }
-                            row_borders.push(row);
                         }
-                        // Paint separators last so adjacent row backgrounds cannot cover them.
-                        for row in row_borders {
-                            ui.painter().line_segment(
-                                [
-                                    row.left_bottom() - vec2(0., 1.),
-                                    row.right_bottom() - vec2(0., 1.),
-                                ],
-                                Stroke::new(
-                                    1.,
-                                    color(if t.dark {
-                                        [76, 85, 94]
-                                    } else {
-                                        [180, 190, 202]
-                                    })
-                                    .gamma_multiply(0.5),
-                                ),
-                            );
-                        }
-                        if shown == 0 {
-                            ui.add_space(20.);
-                            ui.label(if self.plugins.is_empty() {
-                                "No separately installed plugins for this engine."
+                        if rows.is_empty() {
+                            let (title, detail) = if self.plugins.is_empty() {
+                                (
+                                    "No plugins installed",
+                                    "Plugins you install separately for this engine appear here.",
+                                )
                             } else {
-                                "No plugins match this view."
-                            });
-                            ui.add_space(20.);
+                                ("No matching plugins", "Try another search or tab.")
+                            };
+                            empty::list(ui, &t, title, detail);
                         }
                     });
                 if self.plugin_work.mutating {
@@ -948,46 +909,58 @@ impl Workspace {
                     );
                     ctx.request_repaint();
                 }
-                if self.plugin_work.rx.is_some() || self.plugin_work.mutating {
-                    if self.plugin_work.mutating {
-                        self.plugin_work
-                            .show_progress(ui, &t, &self.textures, false);
-                    } else {
-                        ui.horizontal(|ui| {
-                            ui.add(loading::spinner(&t));
-                            ui.label(
-                                RichText::new(format!(
-                                    "Checking plugin updates: {} of {} checked…",
-                                    self.plugin_work.check_done, self.plugin_work.check_total
-                                ))
-                                .size(14.)
-                                .color(color(t.muted)),
-                            );
-                        });
-                    }
-                } else if !self.plugin_work.status.is_empty() {
-                    ui.label(
-                        RichText::new(&self.plugin_work.status)
-                            .size(14.)
-                            .color(color(t.muted)),
-                    );
+                if self.plugin_work.mutating {
+                    self.plugin_work.show_progress(ui, &t, &self.textures);
                 }
                 ui.separator();
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(format!(
-                            "Updates shown here support Unreal Engine {}.",
-                            engine.version
-                        ))
-                        .color(color(t.muted)),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.allocate_ui_with_layout(
+                    vec2(ui.available_width(), 40.),
+                    Layout::right_to_left(Align::Center),
+                    |ui| {
                         close |= ui
-                            .add(plugin_button("Done"))
+                            .add(
+                                primary_button("Done", &t)
+                                    .min_size(vec2(120., COMPACT_BUTTON_HEIGHT)),
+                            )
                             .on_hover_cursor(CursorIcon::PointingHand)
                             .clicked();
-                    });
-                });
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            let status = if self.plugin_work.mutating {
+                                String::new()
+                            } else if self.plugin_work.rx.is_some() {
+                                ui.add(loading::spinner(&t));
+                                format!(
+                                    "Checking plugin updates: {} of {} checked…",
+                                    self.plugin_work.check_done, self.plugin_work.check_total
+                                )
+                            } else {
+                                self.plugin_work.status.clone()
+                            };
+                            if !status.is_empty() {
+                                ui.add(
+                                    Label::new(
+                                        RichText::new(status).size(14.).color(color(t.text)),
+                                    )
+                                    .truncate(),
+                                );
+                                let (line, _) =
+                                    ui.allocate_exact_size(vec2(1., 16.), Sense::hover());
+                                ui.painter().rect_filled(line, 0., color(t.subtle));
+                            }
+                            ui.add(
+                                Label::new(
+                                    RichText::new(format!(
+                                        "Updates shown here support Unreal Engine {}.",
+                                        engine.version
+                                    ))
+                                    .size(14.)
+                                    .color(color(t.muted)),
+                                )
+                                .truncate(),
+                            );
+                        });
+                    },
+                );
             });
         if next != index {
             self.show_plugins(next);
@@ -999,7 +972,11 @@ impl Workspace {
     }
 }
 
-fn plugin_cell(ui: &mut Ui, rect: Rect, text: RichText, tooltip: &str) {
+const PLUGIN_CARD_HEIGHT: f32 = 117.;
+const PLUGIN_CARD_GAP: f32 = 12.;
+const VERSION_GAP: f32 = 24.;
+
+fn plugin_cell(ui: &mut Ui, rect: Rect, text: impl Into<WidgetText>, tooltip: &str) {
     let mut cell_ui = ui.new_child(
         UiBuilder::new()
             .max_rect(rect)
@@ -1009,12 +986,4 @@ fn plugin_cell(ui: &mut Ui, rect: Rect, text: RichText, tooltip: &str) {
     cell_ui
         .add(Label::new(text).truncate())
         .on_hover_text(tooltip);
-}
-
-// Secondary plugin actions use the same compact dimensions as primary actions.
-fn plugin_button(label: impl Into<String>) -> buttons::SecondaryButton {
-    buttons::secondary_button(
-        RichText::new(label.into()).font(FontId::proportional(COMPACT_BUTTON_FONT_SIZE)),
-    )
-    .min_size(vec2(0., COMPACT_BUTTON_HEIGHT))
 }

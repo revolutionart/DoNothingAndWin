@@ -184,6 +184,7 @@ impl Workspace {
                 ui.heading("Appearance");
                 if downloads::toggle(ui, &theme, &mut self.prefs.show_vault_cache_button, "Show Storage in sidebar", "View the Vault Cache folders and plugin backups, including sizes and removal.") { self.persist(); }
                 if downloads::toggle(ui, &theme, &mut self.prefs.show_free_offers_button, "Show Limited-Time Free in sidebar", "Show the Fab limited-time free offers button in the sidebar.") { self.persist(); }
+                if downloads::toggle(ui, &theme, &mut self.prefs.show_default_engine_border, "Show default engine border", "Mark your default engine with a blue line along the bottom of its card.") { self.persist(); }
                 ui.horizontal_wrapped(|ui|{
                     if ui.add(buttons::secondary_button("Midnight")).clone().on_hover_cursor(CursorIcon::PointingHand).clicked(){self.theme=Theme::dark();self.prefs.theme="dark".into();self.theme.apply(ctx);self.persist();}
                     if ui.add(buttons::secondary_button("Daylight")).clone().on_hover_cursor(CursorIcon::PointingHand).clicked(){self.theme=Theme::light();self.prefs.theme="light".into();self.theme.apply(ctx);self.persist();}
@@ -197,20 +198,20 @@ impl Workspace {
                 settings_section(ui,&theme,|ui|{
                 ui.heading("Engine release checks");ui.label("Check for available engine releases while the launcher is open. Updates are always installed manually.");
                 ui.horizontal_wrapped(|ui|{
-                    ui.label("Check every");if ui.scope(|ui| { buttons::compact_style(ui); ui.add(DragValue::new(&mut self.prefs.check_minutes).range(5..=1440).suffix(" minutes")) }).inner.changed(){self.persist();}
+                    ui.label("Check every");if field::number(ui, &theme, &mut self.prefs.check_minutes, 5..=1440).changed(){self.persist();}ui.label("minutes");
                     if ui.add(buttons::secondary_button("Check now")).clone().on_hover_cursor(CursorIcon::PointingHand).clicked(){self.check(ctx.clone());}
                 });
                 });
                 settings_section(ui,&theme,|ui|{
                 ui.heading("Plugin updates");
                 let busy = self.plugin_work.busy() || self.library.checking_updates() || self.library_work_pending();
-                if ui.add_enabled(!busy, buttons::checkbox(&mut self.prefs.wait_for_library_plugin_builds, "Wait for builds listed in the Fab library", &self.theme)).on_disabled_hover_text("Wait for the current plugin check or installation to finish.").changed() {
+                let waiting = ui.add_enabled_ui(!busy, |ui| downloads::toggle(ui, &theme, &mut self.prefs.wait_for_library_plugin_builds, "Wait for builds listed in the Fab library", "On (default): wait until the compatible package matches the build listed in your Fab library. Off: offer the latest compatible package available from Fab. This checks library availability, not publisher approval. If build information is missing, updates wait until it becomes available. Existing installations are unchanged."));
+                if busy { waiting.response.on_hover_text("Wait for the current plugin check or installation to finish."); }
+                if waiting.inner {
                     self.persist();
                     self.library.catalogue.clear();
                     self.refresh_library(ctx);
                 }
-                ui.label("On (default): wait until the compatible package matches the build listed in your Fab library. Off: offer the latest compatible package available from Fab.");
-                ui.label("This checks library availability, not publisher approval. If build information is missing, updates wait until it becomes available. Existing installations are unchanged.");
                 ui.separator();
                 ui.label("A copy of the current plugin is saved before every update. Restore it from Manage plugins → Plugin backups.");
                 let before = self.prefs.plugin_backup_days;
@@ -250,10 +251,7 @@ impl Workspace {
 }
 
 pub(super) fn settings_section(ui: &mut Ui, theme: &Theme, body: impl FnOnce(&mut Ui)) -> Response {
-    Frame::new()
-        .fill(color(theme.card))
-        .stroke(Stroke::new(1., color(theme.border)))
-        .corner_radius(6.)
+    card_frame(theme)
         .inner_margin(20)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());

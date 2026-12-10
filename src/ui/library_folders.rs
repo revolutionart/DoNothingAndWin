@@ -12,6 +12,18 @@ pub(super) struct FolderView {
     error: Option<String>,
 }
 
+const FOLDER_WIDTH: f32 = 210.;
+const TOOLBAR_GAP: f32 = 12.;
+const MANAGE_FOLDERS: &str = "Manage folders";
+
+/// "Folder", with its capital centered like the labels of the controls next to it.
+fn folder_label(ui: &Ui, theme: &Theme) -> std::sync::Arc<egui::Galley> {
+    let font = FontId::proportional(COMPACT_BUTTON_FONT_SIZE);
+    let tint = color(theme.text);
+    let label = ui.painter().layout_no_wrap("Folder".to_owned(), font, tint);
+    buttons::centered_galley(ui, label)
+}
+
 impl Workspace {
     pub(super) fn library_organization(&self) -> Organization {
         self.session
@@ -40,6 +52,16 @@ impl Workspace {
         Ok(())
     }
 
+    /// The width `library_folder_toolbar` takes.
+    pub(super) fn library_folder_toolbar_width(&self, ui: &Ui) -> f32 {
+        let label = folder_label(ui, &self.theme).size().x;
+        let font = buttons::primary_font(1.);
+        let text = MANAGE_FOLDERS.to_owned();
+        let button = ui.painter().layout_no_wrap(text, font, Color32::WHITE);
+        let button = button.size().x + 2. * buttons::HORIZONTAL_PADDING;
+        label + FOLDER_WIDTH + button + 2. * TOOLBAR_GAP
+    }
+
     pub(super) fn library_folder_toolbar(&mut self, ui: &mut Ui, keys: &[String]) {
         let org = self.library_organization();
         let show_hidden = self.library.organization.show_hidden;
@@ -54,32 +76,96 @@ impl Workspace {
             FolderFilter::Folder(name) => name,
         }
         .to_owned();
-        ui.horizontal_wrapped(|ui| {
-            buttons::compact_style(ui);
-            ui.label("Folder");
-            AppComboBox::new(&self.theme, "library-folder-filter")
-                .width(210.)
-                .selected_text(selected)
-                .show_ui(ui, |ui| {
-                    buttons::selectable_value(ui, &mut self.library.organization.filter, FolderFilter::All, format!("All items ({})", count(&FolderFilter::All)));
-                    buttons::selectable_value(ui, &mut self.library.organization.filter, FolderFilter::Unfiled, format!("Unfiled ({})", count(&FolderFilter::Unfiled)));
-                    for name in org.folders() {
-                        let filter = FolderFilter::Folder(name.clone());
-                        let label = format!("{name} ({})", count(&filter));
-                        buttons::selectable_value(ui, &mut self.library.organization.filter, filter, label);
-                    }
-                });
-            if ui.add(buttons::secondary_button("Manage folders")).clicked() {
-                self.library.organization.manager = true;
-                self.library.organization.add_item = None;
-                self.library.organization.renaming = None;
-                self.library.organization.name.clear();
-                self.library.organization.error = None;
-            }
-            let hidden = keys.iter().filter(|key| org.is_hidden(key)).count();
-            ui.add(buttons::checkbox(&mut self.library.organization.show_hidden, format!("Show hidden ({hidden})"), &self.theme))
-                .on_hover_text("Show only hidden items matching the current filters. Use the crossed-out eye to restore an item to your normal Library view.");
+        buttons::compact_style(ui);
+        ui.spacing_mut().item_spacing.x = TOOLBAR_GAP;
+        let label = folder_label(ui, &self.theme);
+        let (rect, _) =
+            ui.allocate_exact_size(vec2(label.size().x, COMPACT_BUTTON_HEIGHT), Sense::hover());
+        let origin = pos2(rect.left(), rect.center().y - label.size().y / 2.);
+        ui.painter().galley(origin, label, color(self.theme.text));
+        AppComboBox::new(&self.theme, "library-folder-filter")
+            .bounded_width(FOLDER_WIDTH)
+            .selected_text(selected)
+            .show_ui(ui, |ui| {
+                buttons::selectable_value(
+                    ui,
+                    &mut self.library.organization.filter,
+                    FolderFilter::All,
+                    format!("All items ({})", count(&FolderFilter::All)),
+                );
+                buttons::selectable_value(
+                    ui,
+                    &mut self.library.organization.filter,
+                    FolderFilter::Unfiled,
+                    format!("Unfiled ({})", count(&FolderFilter::Unfiled)),
+                );
+                for name in org.folders() {
+                    let filter = FolderFilter::Folder(name.clone());
+                    let label = format!("{name} ({})", count(&filter));
+                    buttons::selectable_value(
+                        ui,
+                        &mut self.library.organization.filter,
+                        filter,
+                        label,
+                    );
+                }
+            });
+        if ui.add(buttons::secondary_button(MANAGE_FOLDERS)).clicked() {
+            self.library.organization.manager = true;
+            self.library.organization.add_item = None;
+            self.library.organization.renaming = None;
+            self.library.organization.name.clear();
+            self.library.organization.error = None;
+        }
+    }
+
+    /// Switches the Library between its normal items and the hidden ones.
+    pub(super) fn hidden_items_button(&mut self, ui: &mut Ui, keys: &[String]) {
+        let org = self.library_organization();
+        let hidden = keys.iter().filter(|key| org.is_hidden(key)).count();
+        let theme = &self.theme;
+        let shown = &mut self.library.organization.show_hidden;
+        let (rect, response) =
+            ui.allocate_exact_size(Vec2::splat(COMPACT_BUTTON_HEIGHT), Sense::click());
+        if response.clicked() {
+            *shown = !*shown;
+        }
+        let state = buttons::state(&response);
+        let (fill, outline, tint) = if *shown {
+            let fill = state.fill_with(theme.accent, theme.accent_hover);
+            (color(fill), fill, theme.on_accent)
+        } else {
+            let (fill, outline) = field::pill_colors(theme, state);
+            (fill, outline, theme.danger)
+        };
+        let outline = if response.has_focus() {
+            theme.accent_hover
+        } else {
+            outline
+        };
+        ui.painter().circle(
+            rect.center(),
+            rect.width() / 2. - 0.5,
+            fill,
+            Stroke::new(1., color(outline)),
+        );
+        let behind = if fill == Color32::TRANSPARENT {
+            color(theme.background)
+        } else {
+            fill
+        };
+        paint_eye(ui, rect.center(), !*shown, color(tint), behind);
+        let label = if *shown {
+            format!("Showing {hidden} hidden. Click to go back to your Library.")
+        } else {
+            format!("Show hidden ({hidden})")
+        };
+        response.widget_info(|| {
+            WidgetInfo::selected(WidgetType::Checkbox, ui.is_enabled(), *shown, "Show hidden")
         });
+        response
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text(label);
     }
 
     pub(super) fn library_item_menu(
@@ -93,11 +179,9 @@ impl Workspace {
     ) {
         let key = item.key();
         let hidden = org.is_hidden(&key);
-        Popup::context_menu(thumbnail)
-            .frame(menu_frame(&self.theme))
-            .show(|ui| {
-                self.library_item_options(ui, &key, org);
-            });
+        menu::context(&self.theme, thumbnail).show(|ui| {
+            self.library_item_options(ui, &key, org);
+        });
         if !show_controls {
             return;
         }
@@ -106,11 +190,9 @@ impl Workspace {
             Vec2::splat(28.),
         );
         let response = folder_button(ui, folder_rect, ui.id().with((&key, "folder")), &self.theme);
-        Popup::menu(&response)
+        menu::button(&self.theme, &response)
             .id(ui.id().with((&key, "folder-menu")))
-            .frame(menu_frame(&self.theme))
             .show(|ui| {
-                style_menu(ui, &self.theme);
                 ui.label("Move to folder");
                 ui.separator();
                 self.library_folder_destinations(ui, &key, org);
@@ -137,7 +219,6 @@ impl Workspace {
     }
 
     pub(super) fn library_item_options(&mut self, ui: &mut Ui, key: &str, org: &Organization) {
-        style_menu(ui, &self.theme);
         ui.label(format!("Folder: {}", org.folder(key).unwrap_or("Unfiled")));
         ui.separator();
         if ui
@@ -159,25 +240,18 @@ impl Workspace {
             }
             ui.close();
         }
-        ui.menu_button("Move to folder", |ui| {
-            style_menu(ui, &self.theme);
+        menu::submenu(ui, "Move to folder", |ui| {
             self.library_folder_destinations(ui, key, org);
         });
     }
 
     fn library_folder_destinations(&mut self, ui: &mut Ui, key: &str, org: &Organization) {
         let mut destination = None;
-        if ui
-            .selectable_label(org.folder(key).is_none(), "Unfiled")
-            .clicked()
-        {
+        if buttons::selectable(ui, org.folder(key).is_none(), "Unfiled").clicked() {
             destination = Some(None);
         }
         for folder in org.folders() {
-            if ui
-                .selectable_label(org.folder(key) == Some(folder.as_str()), folder)
-                .clicked()
-            {
+            if buttons::selectable(ui, org.folder(key) == Some(folder.as_str()), folder).clicked() {
                 destination = Some(Some(folder.clone()));
             }
         }
@@ -211,51 +285,35 @@ impl Workspace {
             &theme,
             "library-folders",
             "Library folders",
-            "Organize your Fab library without moving files. Folders are saved for this Epic account on this PC.",
+            "Organize your Fab library without moving files.\nFolders are saved for this Epic account on this PC.",
             &mut open,
             |ui| {
-                buttons::compact_style(ui);
-                ui.add_space(8.);
-                let renaming = self.library.organization.renaming.clone();
-                ui.horizontal(|ui| {
-                    let action_width = 126.;
-                    let gap = ui.spacing().item_spacing.x;
-                    let reserved = if renaming.is_some() {
-                        2. * (action_width + gap)
-                    } else {
-                        action_width + gap
-                    };
-                    let input_width = (ui.available_width() - reserved).max(100.);
-                    let input = ui.add(
-                        TextEdit::singleline(&mut self.library.organization.name)
-                            .hint_text(if renaming.is_some() {
-                                "Rename folder"
-                            } else {
-                                "New folder name"
-                            })
-                            .char_limit(40)
-                            .margin(vec2(10., 7.))
-                            .desired_width(input_width - 20.),
-                    );
-                    let name = self.library.organization.name.trim().to_owned();
-                    let valid = !name.is_empty();
-                    let enter = input.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                    if ui
-                        .add_enabled(
-                            valid,
-                            buttons::primary_button(
-                                if renaming.is_some() {
-                                    "Save name"
-                                } else {
-                                    "Create folder"
-                                },
-                                &theme,
-                            )
-                            .min_size(vec2(action_width, COMPACT_BUTTON_HEIGHT)),
-                        )
-                        .clicked()
-                        || (valid && enter)
-                    {
+                let before = self.library.organization.renaming.clone();
+                let renaming = before.clone();
+                let name = self.library.organization.name.trim().to_owned();
+                let org = self.library_organization();
+                let view = &mut self.library.organization;
+                let message = view.error.clone().or_else(|| {
+                    view.add_item
+                        .is_some()
+                        .then(|| "The selected item will be moved into the new folder.".into())
+                });
+                let action = names::Names {
+                    noun: "folder",
+                    heading: "Folders",
+                    names: org.folders(),
+                    empty: "No folders yet. Create one above, then use an item's menu to move it.",
+                    note: "Deleting a folder returns its items to Unfiled. Hidden items stay hidden.",
+                    message: message.as_deref(),
+                    valid: !name.is_empty(),
+                }
+                .show(ui, &theme, &mut view.name, &mut view.renaming, |_| None);
+                if view.renaming != before {
+                    view.add_item = None;
+                    view.error = None;
+                }
+                match action {
+                    Some(names::Action::Save) => {
                         let add_item = self.library.organization.add_item.clone();
                         let mut saved_name = String::new();
                         let result = self.change_library_organization(|org| {
@@ -287,59 +345,26 @@ impl Workspace {
                             Err(error) => self.library.organization.error = Some(error),
                         }
                     }
-                    if renaming.is_some()
-                        && ui
-                            .add(
-                                buttons::secondary_button("Cancel rename")
-                                    .min_size(vec2(action_width, COMPACT_BUTTON_HEIGHT)),
-                            )
-                            .clicked()
-                    {
-                        self.library.organization.renaming = None;
-                        self.library.organization.name.clear();
-                        self.library.organization.error = None;
-                    }
-                });
-                if self.library.organization.add_item.is_some() {
-                    ui.label("The selected item will be moved into the new folder.");
-                }
-                if let Some(error) = &self.library.organization.error {
-                    ui.colored_label(color(theme.warning), error);
-                }
-                ui.add_space(4.);
-                ui.label(RichText::new("Deleting a folder returns its items to Unfiled. Hidden items stay hidden; nothing is deleted from Fab or your PC.").color(color(theme.muted)));
-                let org = self.library_organization();
-                AppScrollArea::vertical(&theme).id_salt("library-folder-manager").max_height(280.).auto_shrink([false, true]).inner_margin(10.).show(ui, |ui| {
-                if org.folders().is_empty() { ui.label("No folders yet. Create one above, then use an item's menu to move it."); }
-                for folder in org.folders() {
-                    ui.separator();
-                    ui.horizontal(|ui| {
-                        let actions_width = 126. + 90. + 2. * ui.spacing().item_spacing.x;
-                        let (name_rect, name_response) = ui.allocate_exact_size(
-                            vec2((ui.available_width() - actions_width).max(70.), COMPACT_BUTTON_HEIGHT), Sense::hover());
-                        let galley = ui.painter().layout(folder.clone(), FontId::proportional(COMPACT_BUTTON_FONT_SIZE), color(theme.text), f32::INFINITY);
-                        ui.painter().with_clip_rect(name_rect).galley(
-                            pos2(name_rect.left(), name_rect.center().y - galley.size().y / 2.), galley, color(theme.text));
-                        name_response.on_hover_text(folder);
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.add(buttons::secondary_button("Delete folder").min_size(vec2(126., COMPACT_BUTTON_HEIGHT))).clicked() {
-                                let result = self.change_library_organization(|org| { org.delete_folder(folder); Ok(()) });
-                                if let Err(error) = result { self.library.organization.error = Some(error); }
-                                else {
-                                    if self.library.organization.filter == FolderFilter::Folder(folder.clone()) { self.library.organization.filter = FolderFilter::Unfiled; }
-                                    if self.library.organization.renaming.as_ref() == Some(folder) { self.library.organization.renaming = None; self.library.organization.name.clear(); }
+                    Some(names::Action::Delete(folder)) => {
+                        match self.change_library_organization(|org| {
+                            org.delete_folder(&folder);
+                            Ok(())
+                        }) {
+                            Ok(()) => {
+                                let view = &mut self.library.organization;
+                                if view.filter == FolderFilter::Folder(folder.clone()) {
+                                    view.filter = FolderFilter::Unfiled;
+                                }
+                                if view.renaming.as_ref() == Some(&folder) {
+                                    view.renaming = None;
+                                    view.name.clear();
                                 }
                             }
-                            if ui.add(buttons::secondary_button("Rename").min_size(vec2(90., COMPACT_BUTTON_HEIGHT))).clicked() {
-                                self.library.organization.renaming = Some(folder.clone());
-                                self.library.organization.name = folder.clone();
-                                self.library.organization.add_item = None;
-                                self.library.organization.error = None;
-                            }
-                        });
-                    });
+                            Err(error) => self.library.organization.error = Some(error),
+                        }
+                    }
+                    None => {}
                 }
-            });
             },
         );
         self.library.organization.manager = open;
@@ -353,16 +378,9 @@ impl FolderView {
     }
 }
 
-/// Visibility is a direct action; its icon shows the current state.
-fn visibility_button(ui: &mut Ui, rect: Rect, id: Id, hidden: bool, theme: &Theme) -> Response {
-    let label = if hidden {
-        "Show in Library"
-    } else {
-        "Hide from Library"
-    };
-    let (response, fill, tint) = thumbnail_circle_button(ui, rect, id, label, theme);
+/// `behind` is the color under the eye. It separates the eye from the line that crosses it.
+fn paint_eye(ui: &Ui, center: Pos2, crossed: bool, tint: Color32, behind: Color32) {
     let painter = ui.painter();
-    let center = rect.center();
     for direction in [-1., 1.] {
         painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
             [
@@ -377,11 +395,22 @@ fn visibility_button(ui: &mut Ui, rect: Rect, id: Id, hidden: bool, theme: &Them
         ));
     }
     painter.circle_filled(center, 2.8, tint);
-    if hidden {
+    if crossed {
         let slash = [center + vec2(-8., 9.), center + vec2(8., -9.)];
-        painter.line_segment(slash, Stroke::new(4.5, fill));
+        painter.line_segment(slash, Stroke::new(4.5, behind));
         painter.line_segment(slash, Stroke::new(1.8, tint));
     }
+}
+
+/// Visibility is a direct action; its icon shows the current state.
+fn visibility_button(ui: &mut Ui, rect: Rect, id: Id, hidden: bool, theme: &Theme) -> Response {
+    let label = if hidden {
+        "Show in Library"
+    } else {
+        "Hide from Library"
+    };
+    let (response, fill, tint) = thumbnail_circle_button(ui, rect, id, label, theme);
+    paint_eye(ui, rect.center(), hidden, tint, fill);
     response.on_hover_text(label)
 }
 
@@ -396,20 +425,13 @@ fn thumbnail_circle_button(
         .interact(rect, id, Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), label));
-    let highlighted =
-        response.hovered() || response.has_focus() || response.is_pointer_button_down_on();
-    let fill = color(if highlighted {
-        theme.accent
-    } else {
-        theme.card
-    });
-    let tint = if highlighted {
-        Color32::WHITE
-    } else {
-        color(theme.text)
-    };
+    let fill = color(buttons::state(&response).fill(theme.control()));
+    let tint = color(theme.text);
     let painter = ui.painter();
     painter.circle_filled(rect.center(), 14., fill);
+    if response.has_focus() {
+        painter.circle_stroke(rect.center(), 15., Stroke::new(1.5, color(theme.accent)));
+    }
     (response, fill, tint)
 }
 

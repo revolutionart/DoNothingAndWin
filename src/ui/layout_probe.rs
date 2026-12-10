@@ -33,6 +33,13 @@ const CASES: &[(f32, f32, bool)] = &[
     (1586., 992., true),
     (1920., 1080., true),
 ];
+/// `--pointer=x,y` keeps the pointer at a point of the window, to render hover looks.
+pub(super) fn pointer() -> Option<Pos2> {
+    std::env::args().find_map(|arg| {
+        let (x, y) = arg.strip_prefix("--pointer=")?.split_once(',')?;
+        Some(pos2(x.parse().ok()?, y.parse().ok()?))
+    })
+}
 impl LayoutProbe {
     pub(super) fn from_args() -> Option<Self> {
         let directory = std::env::args().find_map(|a| {
@@ -143,7 +150,7 @@ impl Workspace {
                     },
                 );
                 if std::env::args().any(|a| a == "--engine-preview-card") {
-                    self.add_preview_card("UE_5.9");
+                    self.add_engine_draft("UE_5.9");
                 }
             }
             if std::env::args().any(|a| {
@@ -196,6 +203,45 @@ impl Workspace {
             ctx.send_viewport_cmd(ViewportCommand::InnerSize(vec2(width, height)));
             self.plugin_engine = None;
             self.project_scroll = 0.;
+            if std::env::args().any(|a| a == "--project-categories-preview") {
+                self.prefs.project_categories = vec!["Games".into(), "Client work".into()];
+                let project = self.projects.first().map(|p| p.path.clone());
+                self.prefs
+                    .project_category_assignments
+                    .insert(project.unwrap_or_default(), "Games".into());
+                self.category_manager = true;
+                // The last sizes show a rename.
+                self.category_renaming = (probe.step >= 2).then(|| "Client work".into());
+                self.category_name = self.category_renaming.clone().unwrap_or_default();
+            }
+            if std::env::args().any(|a| a == "--plugin-updates-preview") {
+                // Render-only: the first engine has one update, the second has twelve.
+                for (engine, count) in self.engines.iter().zip([1, 12]) {
+                    let rows = (0..count)
+                        .map(|n| engine_workspace::plugins::Checked {
+                            plugin: engine_workspace::plugins::Plugin {
+                                name: format!("Example plugin {}", n + 1),
+                                version: "1.0".into(),
+                                number: 1,
+                                descriptor: format!("example-{n}.uplugin").into(),
+                                catalog_id: None,
+                            },
+                            available_version: Some("1.1".into()),
+                            update: Some(engine_workspace::plugins::Update {
+                                version: "1.1".into(),
+                                number: 2,
+                                manifest: Default::default(),
+                                bases: vec![],
+                                prefix: Default::default(),
+                            }),
+                            status: "Update available".into(),
+                        })
+                        .collect();
+                    self.library
+                        .catalogue
+                        .checked(engine.path.clone(), Instant::now(), rows);
+                }
+            }
             if plugins && !self.engines.is_empty() {
                 self.show_plugins((self.engines.len() - 1).min(1));
                 if probe.plugin_design {
@@ -233,6 +279,12 @@ impl Workspace {
                         );
                     }
                     self.plugin_work.status = "Design preview".into();
+                    if std::env::args().any(|a| a == "--plugin-remove-preview") {
+                        self.plugin_work.preview_remove(
+                            &self.engines[(self.engines.len() - 1).min(1)],
+                            self.plugins.first(),
+                        );
+                    }
                     if std::env::args().any(|a| a == "--plugin-check-preview") {
                         self.plugin_work.preview_check(self.plugins.len());
                     }
@@ -261,6 +313,7 @@ impl Workspace {
                 }
                 self.transfer.operation.preview(
                     engine_workspace::engine_operation::Kind::Install,
+                    None,
                     engine_workspace::installer::Progress {
                         phase: "Downloading and verifying chunks".into(),
                         completed: 760_000_000,
@@ -326,9 +379,11 @@ impl Workspace {
                         p.phase = "Removing previous engine backup".into();
                     }
                 }
-                self.transfer
-                    .operation
-                    .preview(engine_workspace::engine_operation::Kind::Update, p);
+                self.transfer.operation.preview(
+                    engine_workspace::engine_operation::Kind::Update,
+                    self.engines.first().cloned(),
+                    p,
+                );
             }
             if probe.library_organization {
                 self.preview_library_organization(probe.step);
@@ -374,8 +429,23 @@ impl Workspace {
                 self.category_filter = None;
                 self.list_view = false;
             }
+            if std::env::args().any(|a| a == "--storage-backups-preview") {
+                self.vault.show_backups();
+            }
+            if std::env::args().any(|a| a == "--empty-preview") {
+                let search = "nothing matches this".to_owned();
+                // The larger sizes show the updates tab without a search.
+                if probe.step >= 2 {
+                    self.library.filter = library::AVAILABLE_UPDATES_FILTER;
+                } else {
+                    self.library.search = search.clone();
+                }
+                self.vault.search = search.clone();
+                self.search = search;
+            }
             if let Some(page) = probe.page {
                 self.page = page;
+                self.list_view = std::env::args().any(|a| a == "--project-list-preview");
             }
             if probe.page == Some(Page::FreeOffers) {
                 self.preview_free_offers(ctx);
@@ -395,12 +465,22 @@ impl Workspace {
             if probe.project_finder {
                 self.project_finder.preview();
             }
+            if std::env::args().any(|a| a == "--engine-options-preview") {
+                // Reads the first installed engine; nothing is changed without Apply.
+                self.engine_options = self.engines.first().cloned();
+            }
+            if std::env::args().any(|a| a == "--engine-install-preview") {
+                self.preview_engine_install(probe.step);
+            }
             if std::env::args().any(|a| a == "--cache-health-preview") {
                 self.preview_cache_health();
             }
             probe.phase = 1;
             probe.deadline = Instant::now() + Duration::from_millis(700);
         } else if probe.phase == 1 && Instant::now() >= probe.deadline {
+            if std::env::args().any(|a| a == "--engine-options-changed") {
+                self.options.preview_changes();
+            }
             ctx.send_viewport_cmd(ViewportCommand::Screenshot(Default::default()));
             probe.phase = 2;
         } else if probe.phase == 2 {
@@ -456,10 +536,10 @@ impl Workspace {
             }
         }
         if probe.plugin_install {
-            self.library_install_dialog(ctx);
+            self.with_dialog_theme(|app| app.library_install_dialog(ctx));
         }
         if create_project {
-            self.library_create_dialog(ctx);
+            self.with_dialog_theme(|app| app.library_create_dialog(ctx));
         }
         self.layout_probe = Some(probe);
         ctx.request_repaint_after(Duration::from_millis(40));

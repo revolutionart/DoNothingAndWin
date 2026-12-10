@@ -6,7 +6,7 @@ use engine_workspace::fab_search::{SearchDocument, SearchQuery};
 use engine_workspace::storage::{LibraryTarget, Retry};
 use std::path::PathBuf;
 mod plugin_download;
-const AVAILABLE_UPDATES_FILTER: usize = 4;
+pub(super) const AVAILABLE_UPDATES_FILTER: usize = 4;
 type KindResult = (String, String, Result<fab::project_kind::Detection, String>);
 
 enum Event {
@@ -65,7 +65,7 @@ pub(super) struct Library {
     download: plugin_download::Download,
     attempted: bool,
     status: String,
-    search: String,
+    pub(super) search: String,
     search_index: std::collections::HashMap<String, SearchDocument>,
     pub filter: usize,
     pub(super) sort: Sort,
@@ -786,6 +786,114 @@ impl Workspace {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
     }
+    /// Hidden items, search, engine, sorting and view, at the right of the Library bar.
+    fn library_filter_controls(
+        &mut self,
+        ui: &mut Ui,
+        c: &Canvas,
+        keys: &[String],
+        branches: &[String],
+        search_width: f32,
+    ) {
+        let theme = self.theme.clone();
+        ui.spacing_mut().item_spacing = vec2(8., 8.) * c.scale();
+        self.hidden_items_button(ui, keys);
+        field::search(
+            ui,
+            &mut self.library.search,
+            "Search library...",
+            search_width,
+            &theme,
+        ).on_hover_text("Search titles, descriptions, tags, and publishers. Title matches appear first; your chosen sort applies within each group.");
+        AppComboBox::new(&self.theme, "library-engine")
+            .width(140. * c.scale())
+            .selected_text(if self.library.engine_filter.is_empty() {
+                "All engines".into()
+            } else {
+                format!("UE {}", self.library.engine_filter)
+            })
+            .show_ui(ui, |ui| {
+                buttons::selectable_value(
+                    ui,
+                    &mut self.library.engine_filter,
+                    String::new(),
+                    "All engines",
+                )
+                .on_hover_cursor(CursorIcon::PointingHand);
+                for branch in branches {
+                    buttons::selectable_value(
+                        ui,
+                        &mut self.library.engine_filter,
+                        branch.clone(),
+                        format!("UE {branch}"),
+                    )
+                    .on_hover_cursor(CursorIcon::PointingHand);
+                }
+            })
+            .response
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text("Show content that lists support for this engine version on Windows.");
+        let owned = || {
+            self.library
+                .items
+                .iter()
+                .filter(|item| fab_listing::visible_in_library(item))
+        };
+        let total = owned().count();
+        let dated = owned().filter(|item| item.acquired_at.is_some()).count();
+        AppComboBox::new(&self.theme, "library-sort")
+            .width(140. * c.scale())
+            .selected_text(self.library.sort.label())
+            .show_ui(ui, |ui| {
+                for sort in [Sort::LatestUpdate,Sort::LatestAdded,Sort::NameAscending,Sort::NameDescending] {
+                    buttons::selectable_value(ui, &mut self.library.sort,sort,sort.label()).on_hover_cursor(CursorIcon::PointingHand);
+                }
+            }).response.on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text(format!("Latest added uses your Fab library acquisition dates, newest first; {dated} of {total} items have one. Latest update uses listing update dates. Items without a date appear last."));
+        for (list, icon) in [(false, Icon::Grid), (true, Icon::List)] {
+            let (r, response) = ui.allocate_exact_size(
+                Vec2::splat(COMPACT_BUTTON_HEIGHT) * c.scale(),
+                Sense::click(),
+            );
+            ui.painter().rect_filled(
+                r,
+                BUTTON_RADIUS,
+                color(if self.library.list_view == list {
+                    buttons::state(&response).fill_with(theme.accent, theme.accent_hover)
+                } else {
+                    buttons::state(&response).fill(theme.control())
+                }),
+            );
+            let local = Canvas {
+                origin: r.min,
+                width: 32.,
+                height: 32.,
+                sx: c.scale(),
+                sy: c.scale(),
+                theme: theme.clone(),
+            };
+            local.icon(
+                ui,
+                icon,
+                (32. - VIEW_MODE_ICON_SIZE) / 2.,
+                (32. - VIEW_MODE_ICON_SIZE) / 2.,
+                VIEW_MODE_ICON_SIZE,
+                if self.library.list_view == list {
+                    theme.on_accent
+                } else {
+                    theme.text
+                },
+            );
+            if response
+                .on_hover_text(if list { "List view" } else { "Grid view" })
+                .clone()
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .clicked()
+            {
+                self.library.list_view = list;
+            }
+        }
+    }
     pub(super) fn real_library_page(&mut self, ui: &mut Ui, c: &Canvas) {
         let header = PageHeaderLayout::new();
         let header_y = header.actions_y;
@@ -805,11 +913,15 @@ impl Workspace {
             link,
             egui::Hyperlink::from_label_and_url("My Fab library ↗", "https://www.fab.com/library"),
         );
-        let top = header.filters_y();
+        let top = header.divider_y + FILTER_ROW_GAP;
         if self.session.is_none() {
-            ui.put(
-                c.rect([271., top + 20., 500., 40.]),
-                Label::new("Connect your Epic account in Settings to load your Fab library."),
+            let area = c.rect([271., top, c.width - 297., c.height - top - 72.]);
+            empty::paint_page(
+                ui,
+                &self.theme,
+                area,
+                "Connect your Epic account",
+                "Sign in from Settings to load your Fab library.",
             );
             return;
         }
@@ -825,15 +937,17 @@ impl Workspace {
             let mut visible_items: Vec<_> = self.library.items.iter().enumerate()
                 .filter_map(|(index, item)| fab_listing::visible_in_library(item).then_some(index)).collect();
             let keys: Vec<_> = visible_items.iter().map(|&index| self.library.items[index].key()).collect();
-            self.library_folder_toolbar(ui, &keys);
+            let scale = c.scale();
+            let fixed_controls_width = 140. + 140. + 3. * 32. + 5. * page_bar::CONTROL_GAP;
+            let folder_width = self.library_folder_toolbar_width(ui);
+            let mut bar = page_bar::show(ui, &theme, folder_width, fixed_controls_width);
+            self.library_folder_toolbar(&mut bar.left, &keys);
             let organization = self.library_organization();
             visible_items.retain(|&index| organization.matches(&self.library.items[index].key(), &self.library.organization.filter, self.library.organization.show_hidden));
             let branches = fab_listing::engine_branches(visible_items.iter().map(|&index| &self.library.items[index]));
+            self.library_filter_controls(&mut bar.right, c, &keys, &branches, bar.search_width);
             ui.horizontal_wrapped(|ui| {
-                ui.style_mut().override_font_id = Some(FontId::proportional(14. * c.scale()));
-                ui.spacing_mut().button_padding = vec2(10., 5.) * c.scale();
-                ui.spacing_mut().item_spacing = vec2(8., 8.) * c.scale();
-                ui.spacing_mut().interact_size.y = 32. * c.scale();
+                ui.spacing_mut().item_spacing = vec2(8., 8.) * scale;
                 for (index, name) in [(0, "All"), (1, "Assets"), (3, "Projects"), (2, "Plugins"), (AVAILABLE_UPDATES_FILTER, "Available Updates")] {
                     let count = visible_items
                         .iter()
@@ -841,7 +955,7 @@ impl Workspace {
                         .filter(|i| self.library.matches_filter(i, index))
                         .count();
                     let selected = self.library.filter == index;
-                    let response = buttons::tab_button(ui, &theme, selected, format!("{name} ({count})"), 0.);
+                    let response = buttons::tab(ui, &theme, selected, format!("{name} ({count})"), 0.);
                     if response
                         .clone()
                         .on_hover_cursor(CursorIcon::PointingHand)
@@ -850,103 +964,17 @@ impl Workspace {
                         self.library.filter = index;
                     }
                 }
-                let fixed_controls_width = (140. + 140. + 32. + 32. + 4. * 8.) * c.scale();
-                let search_width = (rect.width() - fixed_controls_width).clamp(140. * c.scale(), 258. * c.scale());
-                let controls_width = search_width + fixed_controls_width;
-                if rect.right() - ui.cursor().left() < controls_width {
-                    ui.end_row();
-                }
-                ui.add_space((rect.right() - ui.cursor().left() - controls_width).max(0.));
-                search_field(
-                    ui,
-                    &mut self.library.search,
-                    "Search library...",
-                    search_width,
-                    &theme,
-                    c.scale(),
-                ).on_hover_text("Search titles, descriptions, tags, and publishers. Title matches appear first; your chosen sort applies within each group.");
-                AppComboBox::new(&self.theme, "library-engine")
-                    .width(140. * c.scale())
-                    .selected_text(if self.library.engine_filter.is_empty() {"All engines".into()} else {format!("UE {}",self.library.engine_filter)})
-                    .show_ui(ui, |ui| {
-                        buttons::selectable_value(ui, &mut self.library.engine_filter,String::new(),"All engines").on_hover_cursor(CursorIcon::PointingHand);
-                        for branch in &branches {
-                            buttons::selectable_value(ui, &mut self.library.engine_filter,branch.clone(),format!("UE {branch}")).on_hover_cursor(CursorIcon::PointingHand);
-                        }
-                    }).response.on_hover_cursor(CursorIcon::PointingHand)
-                    .on_hover_text("Show content that lists support for this engine version on Windows.");
-                AppComboBox::new(&self.theme, "library-sort")
-                    .width(140. * c.scale())
-                    .selected_text(self.library.sort.label())
-                    .show_ui(ui, |ui| {
-                        for sort in [Sort::LatestUpdate,Sort::LatestAdded,Sort::NameAscending,Sort::NameDescending] {
-                            buttons::selectable_value(ui, &mut self.library.sort,sort,sort.label()).on_hover_cursor(CursorIcon::PointingHand);
-                        }
-                    }).response.on_hover_cursor(CursorIcon::PointingHand)
-                    .on_hover_text("Latest added uses your Fab library acquisition dates, newest first. Latest update uses listing update dates. Unavailable dates appear last.");
-                for (list, icon) in [(false, Icon::Grid), (true, Icon::List)] {
-                    let (r, response) =
-                        ui.allocate_exact_size(Vec2::splat(COMPACT_BUTTON_HEIGHT) * c.scale(), Sense::click());
-                    ui.painter().rect_filled(
-                        r,
-                        BUTTON_RADIUS,
-                        color(if self.library.list_view == list {
-                            if response.hovered() || response.is_pointer_button_down_on() {
-                                theme.accent_hover
-                            } else { theme.accent }
-                        } else if response.hovered() {
-                            SIDEBAR_HIGHLIGHT
-                        } else {
-                            theme.card
-                        }),
-                    );
-                    let local = Canvas {
-                        origin: r.min,
-                        width: 32.,
-                        height: 32.,
-                        sx: c.scale(),
-                        sy: c.scale(),
-                        theme: theme.clone(),
-                    };
-                    local.icon(
-                        ui,
-                        icon,
-                        (32. - VIEW_MODE_ICON_SIZE) / 2.,
-                        (32. - VIEW_MODE_ICON_SIZE) / 2.,
-                        VIEW_MODE_ICON_SIZE,
-                        if self.library.list_view == list {
-                            theme.on_accent
-                        } else if response.hovered() {
-                            SIDEBAR_ON_HIGHLIGHT
-                        } else {
-                            theme.muted
-                        },
-                    );
-                    ui.painter().rect_stroke(
-                        r,
-                        BUTTON_RADIUS,
-                        Stroke::new(1., color(theme.border)),
-                        StrokeKind::Inside,
-                    );
-                    if response
-                        .on_hover_text(if list { "List view" } else { "Grid view" })
-                        .clone()
-                        .on_hover_cursor(CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        self.library.list_view = list;
-                    }
-                }
             });
             self.plugin_update_links(ui);
             if self.library.sort == Sort::LatestAdded {
-                let dated = visible_items.iter().filter(|&&i| self.library.items[i].acquired_at.is_some()).count();
-                ui.label(RichText::new(format!("Acquisition dates available for {dated} of {} items. Items without a date appear last.", visible_items.len())).color(color(theme.muted)));
                 if let Some(error) = &self.library.acquisition_error {
                     ui.colored_label(color(theme.warning), format!("Could not refresh acquisition dates: {error}. Use Sync library to retry."));
                 }
             }
             if self.library.sync_error { ui.colored_label(color(theme.warning), &self.library.status); }
+            let updates = visible_items.iter()
+                .filter(|&&i| self.library.matches_filter(&self.library.items[i], AVAILABLE_UPDATES_FILTER))
+                .count();
             let query = SearchQuery::new(&self.library.search);
             let mut items: Vec<_> = visible_items
                 .into_iter()
@@ -964,6 +992,23 @@ impl Workspace {
                 items.sort_by_cached_key(|i| self.library.search_index.get(&i.key()).and_then(|doc| query.rank(doc)));
             }
             self.library.footer = format!("{} items", items.len());
+            if items.is_empty() {
+                let (title, detail) = if self.library.items.is_empty() && self.library.loading {
+                    ("Loading your Fab library", "Your items appear here in a moment.")
+                } else if self.library.items.is_empty() {
+                    ("Your library is empty", "Items you get on Fab appear here. Use Sync library to check again.")
+                } else if self.library.filter == AVAILABLE_UPDATES_FILTER && self.library.checking_updates() {
+                    ("Checking for updates", "Available updates appear here when the check is done.")
+                } else if self.library.filter == AVAILABLE_UPDATES_FILTER && updates == 0 {
+                    ("No available updates", "Updates for your installed plugins appear here.")
+                } else if self.library.organization.show_hidden {
+                    ("No hidden items here", "Click the eye to go back to your other items.")
+                } else {
+                    ("No matching items", "Try another folder, search or engine version.")
+                };
+                empty::page(ui, &theme, title, detail);
+                return;
+            }
             let list = self.library.list_view;
             let (columns, card_width) = card_grid_metrics(ui.available_width() - scrollbar::GRID_ALLOCATED_WIDTH, LIBRARY_CARD_WIDTH, PROJECT_CARD_GAP);
             let thumbnail_height = (card_width - 2.) / LIBRARY_THUMBNAIL_ASPECT;
@@ -1015,13 +1060,7 @@ impl Workspace {
                                         .into_iter()
                                         .any(|(path, row)| self.plugin_work.is_updating(path, &row.plugin));
                                     let update_color = color(theme.warning);
-                                    ui.painter().rect_filled(r, 6., color(theme.card));
-                                    ui.painter().rect_stroke(
-                                        r,
-                                        6.,
-                                        Stroke::new(1., if has_update { update_color } else { color(theme.border) }),
-                                        StrokeKind::Inside,
-                                    );
+                                    paint_card(ui, &theme, r, CARD_RADIUS, ui.rect_contains_pointer(r), has_update);
                                     let picture = if list {
                                         Rect::from_min_size(r.min + vec2(8., 8.), vec2(116., 104.))
                                     } else {
@@ -1033,7 +1072,7 @@ impl Workspace {
                                     let thumbnail = ui.interact(picture, ui.id().with((&key, "thumbnail")), Sense::click());
                                     let show_controls = ui.rect_contains_pointer(r) || thumbnail.has_focus()
                                         || Popup::is_id_open(ui.ctx(), ui.id().with((&key, "folder-menu")));
-                                    let picture_corners = if list { CornerRadius::same(5) } else { thumbnail_top_corners(5.) };
+                                    let picture_corners = if list { CornerRadius::same(6) } else { thumbnail_top_corners(CARD_RADIUS - 1.) };
                                     if let Some(tex) = self.textures.get(&key) {
                                         let size = tex.size_vec2();
                                         let ratio = (picture.width() / picture.height())
@@ -1112,12 +1151,7 @@ impl Workspace {
                                         ),
                                         vec2(86., 30.),
                                     );
-                                    ui.painter().rect_stroke(
-                                        badge,
-                                        5.,
-                                        Stroke::new(1., color(theme.border)),
-                                        StrokeKind::Inside,
-                                    );
+                                    ui.painter().rect_filled(badge, 5., color(theme.field()));
                                     let kind = if item.plugin() {
                                         "Plugin"
                                     } else if item.complete_project() {
@@ -1145,9 +1179,9 @@ impl Workspace {
                                     if menu_preview {
                                         Popup::open_id(ui.ctx(), badge_menu_id);
                                     }
-                                    let mut badge_menu = Popup::context_menu(&badge_response).id(badge_menu_id).frame(menu_frame(&theme));
+                                    let mut badge_menu = menu::context(&theme, &badge_response).id(badge_menu_id);
                                     if menu_preview {
-                                        badge_menu = badge_menu.anchor(badge).align(RectAlign::TOP_START);
+                                        badge_menu = badge_menu.anchor(badge, RectAlign::TOP_START);
                                     }
                                     badge_menu.show(|ui| self.library_item_options(ui, &key, &organization));
                                     if show_controls {
@@ -1160,7 +1194,7 @@ impl Workspace {
                                     } else {
                                         color(theme.text)
                                     };
-                                    ui.painter().circle_filled(info.center(), 14., color(theme.card));
+                                    ui.painter().circle_filled(info.center(), 14., color(theme.tile()));
                                     ui.painter().circle_stroke(
                                         info.center(),
                                         10.,
@@ -1220,7 +1254,11 @@ impl Workspace {
                                     response.widget_info(|| WidgetInfo::labeled(
                                         WidgetType::Button, response.enabled() && !updating && !checking_kind, label));
                                     let update_action = has_update && item.plugin();
-                                    let update_colors = buttons::update_colors(&theme, response.hovered() && !updating);
+                                    let update_colors = buttons::update_colors(&theme, if updating {
+                                        buttons::ButtonState::Default
+                                    } else {
+                                        buttons::state(&response)
+                                    });
                                     let fill = if update_action {
                                         color(update_colors.0)
                                     } else {
@@ -1257,15 +1295,6 @@ impl Workspace {
                                 }
                             });
                             if list { ui.add_space(4.); }
-                        }
-                        if items.is_empty() && !self.library.loading {
-                            ui.label(if self.library.filter == AVAILABLE_UPDATES_FILTER {
-                                "No available updates match the current filters."
-                            } else if self.library.organization.show_hidden {
-                                "No hidden items match the current filters."
-                            } else {
-                                "No matching Library items. Try another folder or search, or enable Show hidden."
-                            });
                         }
                     },
                 );
@@ -1338,11 +1367,11 @@ impl Workspace {
             .as_ref()
             .is_some_and(Item::complete_project)
         {
-            self.library_create_dialog(ui.ctx());
+            self.with_dialog_theme(|app| app.library_create_dialog(ui.ctx()));
         } else {
-            self.library_install_dialog(ui.ctx());
+            self.with_dialog_theme(|app| app.library_install_dialog(ui.ctx()));
         }
-        self.library_folder_dialog(ui.ctx());
+        self.with_dialog_theme(|app| app.library_folder_dialog(ui.ctx()));
     }
     fn library_transfer_busy(&self) -> bool {
         self.library.rx.is_some()
@@ -1735,14 +1764,16 @@ impl Workspace {
                     });
                 if item.plugin() {
                     ui.horizontal(|ui| {
-                        buttons::selectable_value(
+                        buttons::tab_value(
                             ui,
+                            &self.theme,
                             &mut self.library.download.only,
                             false,
                             "Install to engine",
                         );
-                        buttons::selectable_value(
+                        buttons::tab_value(
                             ui,
+                            &self.theme,
                             &mut self.library.download.only,
                             true,
                             "Download only",
@@ -1818,13 +1849,12 @@ impl Workspace {
                     }
                 } else {
                     ui.horizontal(|ui| {
-                        search_field(
+                        field::search(
                             ui,
                             &mut self.library.project_search,
                             "Search projects...",
                             (ui.available_width() - 190.).max(100.),
                             &self.theme,
-                            1.,
                         );
                         ui.add(buttons::checkbox(
                             &mut self.library.show_all_projects,
@@ -2172,15 +2202,15 @@ impl Workspace {
                         .color(ui.visuals().text_color()),
                 );
                 ui.label("Project folder name");
-                ui.add(
-                    TextEdit::singleline(&mut self.library.create_name)
-                        .vertical_align(Align::Center)
-                        .margin(vec2(12., 8.)),
-                );
+                ui.add(field::text(
+                    &self.theme,
+                    &mut self.library.create_name,
+                    ui.available_width(),
+                ));
                 ui.label("Destination folder");
                 ui.horizontal(|ui| {
                     let width = ui.available_width() - 115.;
-                    dialog::path_input(ui, &mut self.library.create_folder, width);
+                    dialog::path_input(ui, &self.theme, &mut self.library.create_folder, width);
                     if ui
                         .add(buttons::secondary_button("Browse"))
                         .clone()
@@ -2334,7 +2364,7 @@ mod update_state_tests {
     }
     #[test]
     fn library_transfer_has_stop_button_and_keeps_busy_until_worker_finishes() {
-        let ctx = Context::default();
+        let ctx = buttons::tests::context();
         let control = engine_workspace::installer::Control::default();
         let library = Library {
             installing: true,

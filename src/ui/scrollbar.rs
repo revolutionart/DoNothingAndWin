@@ -92,6 +92,12 @@ fn apply_style(style: &mut egui::Style, theme: &Theme) {
     visuals.widgets.inactive.bg_fill = color(theme.muted);
     visuals.widgets.hovered.bg_fill = color(theme.text);
     visuals.widgets.active.bg_fill = color(theme.text);
+    if let Some(dialog) = theme.dialog_colors() {
+        visuals.extreme_bg_color = color(dialog.panel);
+        visuals.widgets.inactive.bg_fill = color(dialog.outline);
+        visuals.widgets.hovered.bg_fill = color(dialog.muted);
+        visuals.widgets.active.bg_fill = color(dialog.muted);
+    }
     for widget in [
         &mut visuals.widgets.inactive,
         &mut visuals.widgets.hovered,
@@ -101,35 +107,35 @@ fn apply_style(style: &mut egui::Style, theme: &Theme) {
     }
 }
 
-/// ComboBox owns an internal ScrollArea, so style its popup before that area
-/// is created, then restore normal visuals inside the option list.
+/// The dropdown of the launcher: an outlined pill that opens a shared menu.
 pub(super) struct AppComboBox {
-    combo: egui::ComboBox,
     selected_text: WidgetText,
     theme: Theme,
-    text_width: Option<f32>,
+    width: f32,
+    truncate: bool,
     id_salt: Id,
     preview_open: bool,
 }
 impl AppComboBox {
     pub fn new(theme: &Theme, id: impl std::hash::Hash) -> Self {
-        let id_salt = Id::new(&id);
         Self {
-            combo: egui::ComboBox::from_id_salt(id),
             selected_text: WidgetText::default(),
             theme: theme.clone(),
-            text_width: None,
-            id_salt,
+            width: 100.,
+            truncate: false,
+            id_salt: Id::new(&id),
             preview_open: false,
         }
     }
+    /// The least width. A longer label makes the dropdown wider.
     pub fn width(mut self, width: f32) -> Self {
-        self.combo = self.combo.width(width);
+        self.width = width;
         self
     }
+    /// The exact width. A longer label is cut off.
     pub fn bounded_width(mut self, width: f32) -> Self {
-        self.combo = self.combo.width(width);
-        self.text_width = Some(width);
+        self.width = width;
+        self.truncate = true;
         self
     }
     pub fn preview_open(mut self, open: bool) -> Self {
@@ -143,55 +149,100 @@ impl AppComboBox {
     pub fn show_ui<R>(
         self,
         ui: &mut Ui,
-        body: impl FnOnce(&mut Ui) -> R,
+        rows: impl FnOnce(&mut Ui) -> R,
     ) -> InnerResponse<Option<R>> {
-        let content = ui.visuals().clone();
+        const ARROW: Vec2 = vec2(10., 6.);
+        const GAP: f32 = 10.;
         let theme = self.theme;
-        let popup_theme = theme.clone();
-        let text_width = self.text_width;
-        ui.scope(|ui| {
-            buttons::compact_style(ui);
-            if self.preview_open {
-                Popup::open_id(ui.ctx(), ui.make_persistent_id(self.id_salt).with("popup"));
-            }
-            let selected_text = buttons::centered_galley(
-                ui,
-                self.selected_text.into_galley(
-                    ui,
-                    Some(if text_width.is_some() {
-                        TextWrapMode::Truncate
-                    } else {
-                        TextWrapMode::Extend
-                    }),
-                    text_width
-                        .map(|width| {
-                            (width
-                                - 2. * buttons::HORIZONTAL_PADDING
-                                - ui.spacing().icon_width
-                                - ui.spacing().icon_spacing)
-                                .max(40.)
-                        })
-                        .unwrap_or(f32::INFINITY),
-                    TextStyle::Button,
-                ),
-            );
-            // Center the label and arrow inside the shared 32-point button.
-            let content_height = selected_text.size().y.max(ui.spacing().icon_width);
-            ui.spacing_mut().button_padding.y =
-                ((COMPACT_BUTTON_HEIGHT - content_height) / 2.).max(0.);
-            self.combo
-                .selected_text(selected_text)
-                .popup_style(egui::style::StyleModifier::new(move |style| {
-                    style_menu_settings(style, &popup_theme);
-                    apply_style(style, &popup_theme)
-                }))
-                .show_ui(ui, |ui| {
-                    *ui.visuals_mut() = content;
-                    style_menu(ui, &theme);
-                    body(ui)
+        let chrome = 2. * buttons::HORIZONTAL_PADDING + GAP + ARROW.x;
+        let name = self.selected_text.text().to_owned();
+        // The label keeps its size whatever font the page or dialog around it uses.
+        let mut style = ui.style().as_ref().clone();
+        style.override_font_id = Some(FontId::proportional(COMPACT_BUTTON_FONT_SIZE));
+        let label = self.selected_text.into_galley_impl(
+            ui.ctx(),
+            &style,
+            if self.truncate {
+                egui::text::TextWrapping::truncate_at_width((self.width - chrome).max(40.))
+            } else {
+                egui::text::TextWrapping::no_max_width()
+            },
+            FontId::proportional(COMPACT_BUTTON_FONT_SIZE).into(),
+            Align::Center,
+        );
+        let label = buttons::centered_galley(ui, label);
+        let id = ui.make_persistent_id(self.id_salt);
+        let (_, rect) = ui.allocate_space(vec2(
+            self.width.max(label.size().x + chrome),
+            COMPACT_BUTTON_HEIGHT,
+        ));
+        let response = ui
+            .interact(rect, id, Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand);
+        response.widget_info(|| {
+            let mut info = WidgetInfo::new(WidgetType::ComboBox);
+            info.enabled = ui.is_enabled();
+            info.current_text_value = Some(name.clone());
+            info
+        });
+        let popup = Popup::default_response_id(&response);
+        if self.preview_open {
+            Popup::open_id(ui.ctx(), popup);
+        }
+        let state = if Popup::is_id_open(ui.ctx(), popup) {
+            buttons::ButtonState::Hover
+        } else {
+            buttons::state(&response)
+        };
+        let (fill, outline) = field::pill_colors(&theme, state);
+        ui.painter().rect(
+            rect,
+            rect.height() / 2.,
+            fill,
+            Stroke::new(
+                1.,
+                color(if response.has_focus() {
+                    theme.accent
+                } else {
+                    outline
+                }),
+            ),
+            StrokeKind::Inside,
+        );
+        let left = rect.left() + buttons::HORIZONTAL_PADDING;
+        ui.painter().galley(
+            pos2(left, rect.center().y - label.size().y / 2.),
+            label,
+            color(theme.text),
+        );
+        let arrow = Rect::from_center_size(
+            pos2(
+                rect.right() - buttons::HORIZONTAL_PADDING - ARROW.x / 2.,
+                rect.center().y,
+            ),
+            ARROW,
+        );
+        ui.painter().add(Shape::convex_polygon(
+            vec![arrow.left_top(), arrow.right_top(), arrow.center_bottom()],
+            color(theme.text),
+            Stroke::NONE,
+        ));
+        let height = (ui.ctx().content_rect().height() / 2.).min(320.);
+        let inner = menu::button(&theme, &response)
+            .width(rect.width())
+            .show(|ui| {
+                ui.set_min_width(ui.available_width());
+                let mut list = AppScrollArea::vertical(&theme.dialog_theme()).max_height(height);
+                // A popup remembers its size. Without this, a list that gains rows would keep
+                // its old height and scroll instead of growing.
+                list.area = list.area.min_scrolled_height(height);
+                list.show(ui, |ui| {
+                    ui.style_mut().wrap_mode = Some(TextWrapMode::Extend);
+                    rows(ui)
                 })
-        })
-        .inner
+                .inner
+            });
+        InnerResponse { inner, response }
     }
 }
 
@@ -257,17 +308,17 @@ mod tests {
                         });
                     },
                 );
-                let fill = output
+                let outline = output
                     .shapes
                     .iter()
                     .find_map(|shape| match &shape.shape {
-                        Shape::Rect(rect) if rect.rect == bounds => Some(rect.fill),
+                        Shape::Rect(rect) if rect.rect == bounds => Some(rect.stroke.color),
                         _ => None,
                     })
-                    .expect("dropdown background rendered");
+                    .expect("dropdown outline rendered");
                 assert_eq!(
-                    fill,
-                    color(theme.card),
+                    outline,
+                    color(field::pill_outline(&theme)),
                     "launcher {} on Windows {system_theme:?}",
                     theme.name
                 );
@@ -278,7 +329,7 @@ mod tests {
     fn dropdown_buttons_keep_compact_metrics_in_larger_layouts() {
         for scale in [1., 1.25, 1.5] {
             for height in [32., 40., 48.] {
-                let ctx = Context::default();
+                let ctx = buttons::tests::context();
                 let mut bounds = Rect::NOTHING;
                 let output = ctx.run(RawInput::default(), |ctx| {
                     CentralPanel::default().show(ctx, |ui| {
@@ -347,6 +398,40 @@ mod tests {
         }
     }
     #[test]
+    fn open_lists_grow_when_rows_are_added() {
+        let ctx = buttons::tests::context();
+        let mut lowest_visible = true;
+        for frame in 0..12 {
+            let rows = if frame < 6 { 2 } else { 7 };
+            let output = ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600., 800.))),
+                    ..Default::default()
+                },
+                |ctx| {
+                    CentralPanel::default().show(ctx, |ui| {
+                        AppComboBox::new(&Theme::dark(), "growing")
+                            .width(200.)
+                            .preview_open(true)
+                            .show_ui(ui, |ui| {
+                                for row in 0..rows {
+                                    let _ = buttons::selectable(ui, false, format!("Row {row}"));
+                                }
+                            });
+                    });
+                },
+            );
+            let last = format!("Row {}", rows - 1);
+            lowest_visible = output.shapes.iter().any(|shape| match &shape.shape {
+                Shape::Text(t) if t.galley.text() == last => {
+                    shape.clip_rect.contains(t.pos + t.galley.size())
+                }
+                _ => false,
+            });
+        }
+        assert!(lowest_visible, "the list kept its old height");
+    }
+    #[test]
     fn dropdown_thumb_keeps_width_and_theme_colors_on_hover_and_drag() {
         for theme in [Theme::dark(), Theme::light()] {
             let ctx = Context::default();
@@ -378,7 +463,7 @@ mod tests {
                             .show_ui(ui, |ui| {
                                 assert_eq!(
                                     ui.visuals().widgets.hovered.fg_stroke.color,
-                                    color(theme.on_accent)
+                                    color(theme.dialog_theme().text)
                                 );
                                 for row in 0..200 {
                                     let _ = ui.selectable_label(false, format!("Engine {row}"));
@@ -390,7 +475,11 @@ mod tests {
                         }
                     });
                 });
-                let expected = color(if frame >= 3 { theme.text } else { theme.muted });
+                let (rest, hover) = theme
+                    .dialog_theme()
+                    .dialog_colors()
+                    .map_or((theme.muted, theme.text), |d| (d.outline, d.muted));
+                let expected = color(if frame >= 3 { hover } else { rest });
                 let found = output.shapes.iter().find_map(|s| match &s.shape {
                     Shape::Rect(r)
                         if r.fill == expected

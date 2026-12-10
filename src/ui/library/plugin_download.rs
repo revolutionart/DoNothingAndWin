@@ -91,11 +91,11 @@ impl Workspace {
         ui.label("Choose your project's UE version. No installed engine is required.");
         ui.horizontal(|ui| {
             ui.label("Save to");
-            buttons::selectable_value(ui, &mut d.custom, false, "Plugin cache");
-            buttons::selectable_value(ui, &mut d.custom, true, "Custom folder");
+            buttons::tab_value(ui, &self.theme, &mut d.custom, false, "Plugin cache");
+            buttons::tab_value(ui, &self.theme, &mut d.custom, true, "Custom folder");
         });
         let location = if d.custom {
-            dialog::folder(ui, &mut d.location);
+            dialog::folder(ui, &self.theme, &mut d.location);
             PathBuf::from(&d.location)
         } else {
             let roots = self.prefs.vault_cache_roots();

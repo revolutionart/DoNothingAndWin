@@ -1,5 +1,8 @@
 use super::*;
-use engine_workspace::engine_update::{self, InstalledBuild};
+use engine_workspace::{
+    engine_components::{self, Stamp, Summary},
+    engine_update::{self, InstalledBuild},
+};
 
 #[derive(Default)]
 pub(super) struct WorkspaceCache {
@@ -10,7 +13,15 @@ pub(super) struct WorkspaceCache {
     applied: Option<(u64, Paths)>,
     next_refresh: Option<Instant>,
     pending: Option<Receiver<Event>>,
+    components: HashMap<String, Components>,
+    components_pending: Option<Receiver<(String, Components)>>,
+    art_requested: bool,
+    art_pending: Option<Receiver<Vec<(String, ColorImage)>>>,
 }
+
+/// Component sizes for Engine options. `None` records an engine whose saved manifest
+/// could not be read, so it is not parsed again until its files change.
+type Components = (Stamp, Option<Summary>);
 
 pub(super) fn installed_engine_builds(engines: &[Installation]) -> HashMap<String, InstalledBuild> {
     engines
@@ -70,6 +81,50 @@ impl WorkspaceCache {
     pub fn invalidate(&mut self) {
         self.revision = self.revision.wrapping_add(1);
     }
+    pub fn component_summary(&self, engine: &str, stamp: &Stamp) -> Option<Summary> {
+        let (saved, summary) = self.components.get(engine)?;
+        summary.clone().filter(|_| saved == stamp)
+    }
+    pub fn remember_components(&mut self, engine: String, stamp: Stamp, summary: Summary) {
+        self.components.insert(engine, (stamp, Some(summary)));
+    }
+    fn poll_components(&mut self) {
+        while let Some(rx) = &self.components_pending {
+            match rx.try_recv() {
+                Ok((engine, components)) => {
+                    self.components.insert(engine, components);
+                }
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => self.components_pending = None,
+            }
+        }
+    }
+    /// Read component sizes ahead of time, so Engine options opens without a loader.
+    fn warm_components(&mut self, engines: Vec<Installation>) {
+        if self.components_pending.is_some() {
+            return;
+        }
+        let known: HashMap<_, _> = self
+            .components
+            .iter()
+            .map(|(engine, (stamp, _))| (engine.clone(), stamp.clone()))
+            .collect();
+        let (tx, rx) = mpsc::channel();
+        self.components_pending = Some(rx);
+        std::thread::spawn(move || {
+            for engine in engines {
+                let stamp = Stamp::read(Path::new(&engine.path));
+                if known.get(&engine.path) == Some(&stamp) {
+                    continue;
+                }
+                let components = engine_components::load_local(&engine)
+                    .map_or((stamp, None), |(stamp, summary)| (stamp, Some(summary)));
+                if tx.send((engine.path, components)).is_err() {
+                    return;
+                }
+            }
+        });
+    }
     fn accepts(&self, snapshot: &Snapshot, paths: &Paths) -> bool {
         self.accepts_revision(snapshot.revision, &snapshot.paths, paths)
     }
@@ -78,11 +133,63 @@ impl WorkspaceCache {
     }
 }
 
+pub(super) fn color_image(image: &image::RgbaImage) -> ColorImage {
+    let size = [image.width() as usize, image.height() as usize];
+    ColorImage::from_rgba_unmultiplied(size, image.as_raw())
+}
+
+/// Texture name of one of Epic's version pictures.
+pub(super) fn engine_art_key(name: &str) -> String {
+    format!("engine-art:{name}")
+}
+
 impl Workspace {
+    /// Epic's pictures are still being read, so a card cannot choose its picture yet.
+    pub(super) fn engine_art_loading(&self) -> bool {
+        let cache = &self.workspace_cache;
+        !self.demo && (!cache.art_requested || cache.art_pending.is_some())
+    }
+    fn poll_engine_art(&mut self, ctx: &Context) {
+        let cache = &mut self.workspace_cache;
+        if !cache.art_requested {
+            cache.art_requested = true;
+            // This switch shows the cards as they look without Epic's launcher.
+            if std::env::args().any(|a| a == "--no-epic-launcher-preview") {
+                return;
+            }
+            let (tx, rx) = mpsc::channel();
+            cache.art_pending = Some(rx);
+            let ctx = ctx.clone();
+            std::thread::spawn(move || {
+                let images = engine_workspace::engine_art::load_launcher()
+                    .into_iter()
+                    .map(|(name, image)| (name, color_image(&image)))
+                    .collect();
+                let _ = tx.send(images);
+                ctx.request_repaint();
+            });
+        }
+        if let Some(rx) = &cache.art_pending {
+            match rx.try_recv() {
+                Ok(images) => {
+                    cache.art_pending = None;
+                    for (name, image) in images {
+                        let key = engine_art_key(&name);
+                        let texture = ctx.load_texture(&key, image, TextureOptions::LINEAR);
+                        self.textures.insert(key, texture);
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => cache.art_pending = None,
+            }
+        }
+    }
     pub(super) fn poll_workspace_cache(&mut self, ctx: &Context) {
         if self.demo {
             return;
         }
+        self.workspace_cache.poll_components();
+        self.poll_engine_art(ctx);
         let paths = Paths {
             engines: self.engines.iter().map(|e| e.path.clone()).collect(),
             projects: self.projects.iter().map(|p| p.path.clone()).collect(),
@@ -133,6 +240,9 @@ impl Workspace {
                         self.workspace_cache.engines = snapshot.engines;
                         self.plugin_counts = snapshot.counts;
                         self.workspace_cache.applied = Some((snapshot.revision, snapshot.paths));
+                        if !self.transfer.busy() {
+                            self.workspace_cache.warm_components(self.engines.clone());
+                        }
                         self.workspace_cache.next_refresh =
                             Some(Instant::now() + Duration::from_secs(30));
                     }

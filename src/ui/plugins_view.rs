@@ -1,6 +1,31 @@
 use super::*;
 use engine_workspace::engine_update::{self, InstalledBuild};
 
+/// A small label in the corner of an engine card, placed by its top right point.
+fn card_badge(
+    ui: &Ui,
+    c: &Canvas,
+    [right, top]: [f32; 2],
+    label: &str,
+    text: Color32,
+    fill: Color32,
+) {
+    let font = FontId::proportional(14. * c.scale());
+    let label = ui.painter().layout_no_wrap(label.to_owned(), font, text);
+    let width = label.size().x / c.scale() + 24.;
+    let rect = c.rect([right - width, top, width, 26.]);
+    ui.painter().rect_filled(rect, 5. * c.scale(), fill);
+    ui.painter()
+        .galley(rect.center() - label.size() / 2., label, text);
+}
+/// The plugin button on an engine card. It names the updates instead when there are any.
+fn plugin_button_label(updates: usize) -> String {
+    match updates {
+        0 => "Plugins".into(),
+        1 => "1 plugin update".into(),
+        count => format!("{count} plugin updates"),
+    }
+}
 impl Workspace {
     pub(super) fn engine_preview(&self) -> Option<&Release> {
         self.snapshot
@@ -111,8 +136,13 @@ impl Workspace {
                 }
             })
             .unwrap_or_else(|| status.to_owned());
-        let [x, y, w, h] = r;
-        let status_y = y + 69.;
+        let active = self.engine_operation(&engine.path);
+        let status = match &active {
+            Some((kind, progress)) => engine_activity::status(*kind, progress),
+            None => status,
+        };
+        let [x, y, w, _] = r;
+        let status_y = y + 75.;
         let selected = if self.prefs.default_engine.is_empty() {
             i == 0
         } else {
@@ -134,40 +164,35 @@ impl Workspace {
             }
         }
         let t = self.theme.clone();
-        c.boxed(
+        let has_update = update_version.is_some();
+        let hovered = ui.is_enabled() && ui.rect_contains_pointer(c.rect(r));
+        // The card brightens on hover, which also marks the card as movable.
+        paint_card(
             ui,
-            r,
-            t.card,
-            if drop_target {
-                t.accent_hover
-            } else if update_version.is_some() {
-                t.warning
-            } else if selected {
-                t.accent_hover
-            } else {
-                t.border
-            },
-            6.,
-            if drop_target {
-                3.
-            } else if selected {
-                1.5
-            } else {
-                1.
-            },
+            &t,
+            c.rect(r),
+            CARD_RADIUS * c.scale(),
+            hovered,
+            has_update,
         );
-        let tx = x + 18.;
-        let heading_y = y + 30.;
-        c.text(
-            ui,
-            tx,
-            heading_y,
-            "Unreal Engine",
-            14.,
-            false,
-            t.text,
-            Align2::LEFT_CENTER,
-        );
+        if selected && self.prefs.show_default_engine_border {
+            // The blue bottom edge marks the default engine. It follows the rounded corners.
+            let card = c.rect(r);
+            let edge = card.with_min_y(card.bottom() - 5. * c.scale());
+            ui.painter().with_clip_rect(edge).rect_filled(
+                card,
+                CARD_RADIUS * c.scale(),
+                color(t.accent),
+            );
+        }
+        if drop_target {
+            ui.painter().rect_stroke(
+                c.rect(r),
+                CARD_RADIUS * c.scale(),
+                Stroke::new(3. * c.scale(), color(t.accent_hover)),
+                StrokeKind::Inside,
+            );
+        }
         let v = EngineVersion::parse(&engine.version)
             .map(|v| v.to_string())
             .unwrap_or(engine.version.clone());
@@ -187,28 +212,11 @@ impl Workspace {
         let qualifier = preview
             .clone()
             .or_else(|| custom.then(|| "Custom".to_owned()));
-        let label_width = ui
-            .painter()
-            .layout_no_wrap(
-                "Unreal Engine".into(),
-                FontId::proportional(14. * c.scale()),
-                color(t.text),
-            )
-            .size()
-            .x
-            / c.scale();
-        let version_x = tx + label_width + if qualifier.is_some() { 12. } else { 18. };
-        let version_right = x + w - if selected { 100. } else { 18. };
-        let version_rect = c.rect([version_x, y + 8., version_right - version_x, 44.]);
+        let tx = x + ENGINE_CARD_TEXT;
+        let (version_rect, version_label) =
+            self.engine_heading(ui, c, r, &v, preview.as_deref(), &v);
         let version_painter = ui.painter().with_clip_rect(version_rect);
-        let version_label = version_painter.text(
-            c.point(version_x, heading_y),
-            Align2::LEFT_CENTER,
-            &v,
-            FontId::new(28. * c.scale(), FontFamily::Name("semibold".into())),
-            color(t.text),
-        );
-        if let Some(label) = &qualifier {
+        if let (None, Some(label)) = (&preview, &qualifier) {
             version_painter.text(
                 pos2(
                     version_label.right() + 7. * c.scale(),
@@ -217,11 +225,7 @@ impl Workspace {
                 Align2::LEFT_CENTER,
                 label,
                 buttons::primary_font(c.scale()),
-                color(if preview.is_some() {
-                    t.warning
-                } else {
-                    t.muted
-                }),
+                color(t.muted),
             );
         }
         ui.interact(
@@ -229,24 +233,28 @@ impl Workspace {
             Id::new(("engine-version-tip", i)),
             Sense::hover(),
         )
-        .on_hover_text(match qualifier {
-            Some(label) => format!("{v} {label}\n{}", engine.path),
-            None => format!("{v}\n{}", engine.path),
-        });
-        if selected {
-            c.fill(ui, [x + w - 86., y + 15., 70., 30.], t.selection, 5.);
-            c.text(
+        .on_hover_text(format!(
+            "{v}{}{}\n{}",
+            qualifier
+                .map(|label| format!(" {label}"))
+                .unwrap_or_default(),
+            if selected { " - default engine" } else { "" },
+            engine.path
+        ));
+        if let Some(label) = &preview {
+            let tint = color(t.warning);
+            card_badge(
                 ui,
-                x + w - 51.,
-                heading_y,
-                "Default",
-                14.,
-                false,
-                t.accent_hover,
-                Align2::CENTER_CENTER,
+                c,
+                [x + w - 12., y + 12.],
+                label,
+                tint,
+                tint.gamma_multiply(0.18),
             );
         }
-        let status_color = if update_version.is_some() {
+        let status_color = if active.is_some() {
+            t.accent
+        } else if update_version.is_some() {
             t.warning
         } else if self.demo || installed == Some(true) {
             t.success
@@ -267,7 +275,7 @@ impl Workspace {
             .x
             / c.scale();
         let mut status_text_color = t.muted;
-        if let Some(version) = &update_version {
+        if let Some(version) = update_version.as_ref().filter(|_| active.is_none()) {
             let response = ui
                 .interact(
                     c.rect([tx + 24., status_y - 14., status_width + 6., 28.]),
@@ -297,95 +305,74 @@ impl Workspace {
             status_text_color,
             Align2::LEFT_CENTER,
         );
-        let count = if self.demo {
-            [8, 5, 3][i % 3].to_string()
-        } else {
-            self.plugin_counts
-                .get(&engine.path)
-                .map(usize::to_string)
-                .unwrap_or_else(|| "…".into())
-        };
-        c.text(
-            ui,
-            tx + 27. + status_width + 12.,
-            status_y,
-            &format!("|   {count} plugins"),
-            14.,
-            false,
-            t.muted,
-            Align2::LEFT_CENTER,
-        );
-        let action_y = y + h - 46.;
-        let has_plugin_updates = self
+        // The actions sit in their own row under a divider.
+        let action_y = y + 107.;
+        match &active {
+            Some((_, progress)) => self.engine_card_progress(ui, c, r, progress),
+            None => c.line(ui, [x + 12., y + 98.], [x + w - 12., y + 98.], t.border),
+        }
+        let plugin_updates: Vec<_> = self
             .library
             .catalogue
             .rows(&engine.path)
             .iter()
-            .any(|row| row.has_update());
-        let menu_rect = [x + w - 46., action_y, 30., 32.];
-        let launch_rect = [menu_rect[0] - 92., action_y, 86., 32.];
-        let link = c.rect([tx - 4., action_y, launch_rect[0] - tx - 8., 32.]);
-        let response = ui
-            .interact(link, Id::new(("manage", i)), Sense::click())
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
-        let link_color = if response.hovered() {
-            t.text
-        } else if has_plugin_updates {
-            t.warning
+            .filter(|row| row.has_update())
+            .map(|row| row.plugin.name.clone())
+            .collect();
+        let has_plugin_updates = !plugin_updates.is_empty();
+        let menu_rect = [x + w - 44., action_y, 32., 32.];
+        let launch_rect = [menu_rect[0] - 84., action_y, 78., 32.];
+        let installed_plugins = if self.demo {
+            Some([8, 5, 3][i % 3])
         } else {
-            t.accent_hover
+            self.plugin_counts.get(&engine.path).copied()
         };
-        c.text(
-            ui,
-            x + 20.,
-            action_y + 16.,
-            if has_plugin_updates {
-                "Manage plugins"
-            } else {
-                "Manage plugins  →"
-            },
-            14.,
-            false,
-            link_color,
-            Align2::LEFT_CENTER,
-        );
+        let mut tip = match installed_plugins {
+            Some(1) => "1 plugin installed".to_owned(),
+            Some(count) => format!("{count} plugins installed"),
+            None => "Manage plugins".to_owned(),
+        };
         if has_plugin_updates {
-            let label_width = ui
-                .painter()
-                .layout_no_wrap(
-                    "Manage plugins".into(),
-                    FontId::proportional(14. * c.scale()),
-                    color(link_color),
-                )
-                .size()
-                .x
-                / c.scale();
-            let badge_x = x + 20. + label_width + 16.;
-            ui.painter().circle_stroke(
-                c.point(badge_x, action_y + 16.),
-                8. * c.scale(),
-                Stroke::new(1.5, color(link_color)),
-            );
-            c.text(
-                ui,
-                badge_x,
-                action_y + 16.,
-                "!",
-                13.,
-                true,
-                link_color,
-                Align2::CENTER_CENTER,
-            );
+            tip += &format!("\nUpdates available:\n{}", plugin_updates.join("\n"));
         }
+        let response = c
+            .outline_button(
+                ui,
+                ("manage", i),
+                [x + 12., action_y],
+                &plugin_button_label(plugin_updates.len()),
+                Icon::Puzzle,
+                has_plugin_updates.then_some(t.warning),
+            )
+            .on_hover_text(tip);
         if response
             .clone()
             .on_hover_cursor(CursorIcon::PointingHand)
             .clicked()
         {
             self.show_plugins(i);
+            self.plugin_updates_only = self
+                .library
+                .catalogue
+                .rows(&engine.path)
+                .iter()
+                .any(|row| row.has_update());
             self.check_plugins(ui.ctx().clone());
         }
-        let action_clicked = if update_release.is_some() {
+        let action_clicked = if active.is_some() {
+            // The engine cannot start while its files change.
+            if c.button(
+                ui,
+                ("engine-details", i),
+                button_slot(launch_rect),
+                "Details",
+                None,
+                false,
+            ) {
+                self.page = Page::Downloads;
+            }
+            false
+        } else if update_release.is_some() {
             c.update_button(ui, ("update-engine", i), button_slot(launch_rect))
         } else {
             c.button(
@@ -404,47 +391,107 @@ impl Workspace {
                 self.launch_engine(i);
             }
         }
-        let response = ui
-            .interact(
-                c.rect(menu_rect),
-                Id::new(("engine-actions", &engine.path)),
-                Sense::click(),
-            )
-            .on_hover_cursor(CursorIcon::PointingHand);
-        c.boxed(
+        let response =
+            engine_activity::engine_card_menu(ui, c, menu_rect, ("engine-actions", &engine.path));
+        menu::button(&self.theme, &response).show(|ui| self.engine_actions_menu(ui, i));
+        menu::context(&self.theme, &card_response).show(|ui| self.engine_actions_menu(ui, i));
+    }
+    /// Artwork and version at the top of an engine card. Returns where the version may draw
+    /// and where its text ended up.
+    pub(super) fn engine_heading(
+        &mut self,
+        ui: &Ui,
+        c: &Canvas,
+        [x, y, w, _]: [f32; 4],
+        version: &str,
+        preview: Option<&str>,
+        label: &str,
+    ) -> (Rect, Rect) {
+        self.engine_art(
             ui,
-            menu_rect,
-            if response.hovered() {
-                SIDEBAR_HIGHLIGHT
-            } else {
-                t.card
-            },
-            t.border,
-            4.,
-            1.,
+            c.rect([x + 12., y + 12., ENGINE_ART, ENGINE_ART]),
+            version,
+            preview,
         );
-        c.icon(
+        let tx = x + ENGINE_CARD_TEXT;
+        c.text(
             ui,
-            Icon::Dots,
-            menu_rect[0] + 7.,
-            menu_rect[1] + 8.,
-            16.,
-            if response.hovered() {
-                SIDEBAR_ON_HIGHLIGHT
-            } else {
-                t.muted
-            },
+            tx,
+            y + 22.,
+            "Unreal Engine",
+            14.,
+            false,
+            self.theme.muted,
+            Align2::LEFT_CENTER,
         );
-        egui::Popup::menu(&response)
-            .frame(menu_frame(&self.theme))
-            .show(|ui| self.engine_actions_menu(ui, i));
-        egui::Popup::context_menu(&card_response)
-            .frame(menu_frame(&self.theme))
-            .show(|ui| self.engine_actions_menu(ui, i));
+        let area = c.rect([tx, y + 31., x + w - 16. - tx, 32.]);
+        let text = ui.painter().with_clip_rect(area).text(
+            c.point(tx, y + 47.),
+            Align2::LEFT_CENTER,
+            label,
+            FontId::new(24. * c.scale(), FontFamily::Name("semibold".into())),
+            color(self.theme.text),
+        );
+        (area, text)
+    }
+    /// Epic's picture of a version, else our own, else a plain tile.
+    fn engine_art(&mut self, ui: &Ui, rect: Rect, version: &str, preview: Option<&str>) {
+        let corners = CornerRadius::same(8);
+        let uv = Rect::from_min_max(Pos2::ZERO, pos2(1., 1.));
+        if self.engine_art_loading() {
+            ui.painter()
+                .rect_filled(rect, corners, color(self.theme.control()));
+            return;
+        }
+        let mut numbers = version.split('.').map(str::parse::<u64>);
+        if let (Some(Ok(major)), Some(Ok(minor))) = (numbers.next(), numbers.next())
+            && let Some(texture) = engine_workspace::engine_art::names(major, minor, preview)
+                .iter()
+                .find_map(|name| self.textures.get(&workspace_cache::engine_art_key(name)))
+        {
+            paint_thumbnail(ui, texture, rect, uv, corners);
+            return;
+        }
+        let short = version.split('.').take(2).collect::<Vec<_>>().join(".");
+        let key = format!("engine-art-own:{short}");
+        if !self.textures.contains_key(&key)
+            && let Some(image) = engine_workspace::engine_art::picture(&short)
+        {
+            let image = workspace_cache::color_image(&image);
+            let texture = ui.ctx().load_texture(&key, image, TextureOptions::LINEAR);
+            self.textures.insert(key.clone(), texture);
+        }
+        if let Some(texture) = self.textures.get(&key) {
+            paint_thumbnail(ui, texture, rect, uv, corners);
+            return;
+        }
+        let texture = self
+            .textures
+            .entry("engine-art-plain".to_owned())
+            .or_insert_with(|| {
+                let pixels = (0..64)
+                    .map(|x| {
+                        Color32::from_rgb(7, 52, 138).lerp_to_gamma(Color32::BLACK, x as f32 / 48.)
+                    })
+                    .collect();
+                let image = ColorImage::new([64, 1], pixels);
+                ui.ctx()
+                    .load_texture("engine-art-plain", image, TextureOptions::LINEAR)
+            });
+        paint_thumbnail(ui, texture, rect, uv, corners);
+        let size = rect.width();
+        for (text, y, scale) in [(short, 0.46, 0.34), ("UNREAL ENGINE".to_owned(), 0.72, 0.1)] {
+            ui.painter().text(
+                pos2(rect.center().x, rect.top() + size * y),
+                Align2::CENTER_CENTER,
+                text,
+                FontId::new(size * scale, FontFamily::Name("semibold".into())),
+                Color32::WHITE,
+            );
+        }
     }
     fn engine_actions_menu(&mut self, ui: &mut Ui, i: usize) {
         let engine = self.engines[i].clone();
-        style_menu(ui, &self.theme);
         ui.set_min_width(174.);
         if ui
             .add(buttons::secondary_button("Options"))
@@ -655,7 +702,7 @@ impl Workspace {
         {
             let cx = x + 14. + (i % columns) as f32 * (cardw + 12.);
             let cy = y + 91. + (i / columns) as f32 * 234.;
-            c.boxed(ui, [cx, cy, cardw, 222.], t.card, t.border, 4., 1.);
+            c.card(ui, [cx, cy, cardw, 222.], false);
             if let Some(tex) = self.textures.get(*art) {
                 c.image(
                     ui,
@@ -694,7 +741,7 @@ impl Workspace {
                 t.muted,
                 Align2::LEFT_CENTER,
             );
-            c.fill(ui, [cx + cardw - 86., cy + 7., 78., 27.], t.card, 4.);
+            c.fill(ui, [cx + cardw - 86., cy + 7., 78., 27.], t.tile(), 4.);
             c.text(
                 ui,
                 cx + cardw - 47.,
@@ -780,6 +827,13 @@ fn engine_card_status<'a>(
 #[cfg(test)]
 mod engine_card_tests {
     use super::*;
+
+    #[test]
+    fn plugin_button_counts_available_updates() {
+        assert_eq!(plugin_button_label(0), "Plugins");
+        assert_eq!(plugin_button_label(1), "1 plugin update");
+        assert_eq!(plugin_button_label(12), "12 plugin updates");
+    }
 
     #[test]
     fn installed_preview_card_offers_update_until_exact_build_is_installed() {

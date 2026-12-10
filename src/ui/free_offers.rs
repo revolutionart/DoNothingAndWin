@@ -211,7 +211,7 @@ impl Workspace {
                     }
                 });
                 let Some(catalogue) = catalogue else { return; };
-                if catalogue.offers.is_empty() { ui.label("Fab is not listing any limited-time free offers right now."); }
+                if catalogue.offers.is_empty() { empty::page(ui, &theme, "No free offers right now", "New limited-time free offers on Fab appear here."); }
                 let columns = ((ui.available_width() + 16.) / 316.).floor().clamp(1., 3.) as usize;
                 let width = ((ui.available_width() - 16. * (columns - 1) as f32) / columns as f32).min(420.);
                 for row in catalogue.offers.chunks(columns) {
@@ -234,121 +234,113 @@ impl Workspace {
     ) {
         ui.push_id(&offer.id, |ui| {
             ui.allocate_ui_with_layout(vec2(width, 0.), Layout::top_down(Align::Min), |ui| {
-                Frame::new()
-                    .fill(color(theme.card))
-                    .stroke(Stroke::new(1., color(theme.border)))
-                    .corner_radius(6.)
-                    .show(ui, |ui| {
-                        ui.set_width(width - 2.);
-                        let (picture, _) = ui.allocate_exact_size(
-                            vec2(width - 2., (width - 2.) * 0.6),
-                            Sense::hover(),
+                hover_card(ui, theme, |ui| {
+                    ui.set_width(width - 2.);
+                    let (picture, _) = ui
+                        .allocate_exact_size(vec2(width - 2., (width - 2.) * 0.6), Sense::hover());
+                    if let Some(texture) = self.textures.get(&format!("free-offer:{}", offer.id)) {
+                        paint_thumbnail(
+                            ui,
+                            texture,
+                            picture,
+                            Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+                            thumbnail_top_corners(CARD_RADIUS - 1.),
                         );
-                        if let Some(texture) =
-                            self.textures.get(&format!("free-offer:{}", offer.id))
-                        {
-                            paint_thumbnail(
-                                ui,
-                                texture,
-                                picture,
-                                Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
-                                thumbnail_top_corners(5.),
-                            );
-                        } else {
-                            ui.painter()
-                                .rect_filled(picture, 5., color(theme.selection));
-                            downloads::draw_icon(
-                                ui,
-                                theme,
-                                Icon::Layers,
-                                Rect::from_center_size(picture.center(), vec2(42., 42.)),
-                                theme.muted,
-                            );
-                        }
-                        let expired = offer.ends_at.is_some_and(|end| now >= end);
-                        let label = if expired {
-                            "Ended"
-                        } else if stale {
-                            "Check on Fab"
-                        } else {
-                            "Free"
-                        };
-                        let badge_width = if label == "Check on Fab" { 116. } else { 58. };
-                        let badge =
-                            Rect::from_min_size(picture.min + vec2(8., 8.), vec2(badge_width, 26.));
+                    } else {
                         ui.painter().rect_filled(
-                            badge,
-                            12.,
-                            color(if stale || expired {
-                                theme.card
+                            picture,
+                            thumbnail_top_corners(CARD_RADIUS - 1.),
+                            color(theme.selection),
+                        );
+                        downloads::draw_icon(
+                            ui,
+                            theme,
+                            Icon::Layers,
+                            Rect::from_center_size(picture.center(), vec2(42., 42.)),
+                            theme.muted,
+                        );
+                    }
+                    let expired = offer.ends_at.is_some_and(|end| now >= end);
+                    let label = if expired {
+                        "Ended"
+                    } else if stale {
+                        "Check on Fab"
+                    } else {
+                        "Free"
+                    };
+                    let badge_width = if label == "Check on Fab" { 116. } else { 58. };
+                    let badge =
+                        Rect::from_min_size(picture.min + vec2(8., 8.), vec2(badge_width, 26.));
+                    ui.painter().rect_filled(
+                        badge,
+                        12.,
+                        color(if stale || expired {
+                            theme.tile()
+                        } else {
+                            theme.success
+                        }),
+                    );
+                    ui.painter().text(
+                        badge.center(),
+                        Align2::CENTER_CENTER,
+                        label,
+                        FontId::proportional(13.),
+                        if stale || expired {
+                            color(theme.text)
+                        } else if !theme.dark {
+                            Color32::WHITE
+                        } else {
+                            Color32::BLACK
+                        },
+                    );
+                    Frame::new().inner_margin(10).show(ui, |ui| {
+                        ui.set_width(width - 22.);
+                        ui.add(
+                            Label::new(
+                                RichText::new(&offer.title)
+                                    .strong()
+                                    .color(color(theme.text)),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(&offer.title);
+                        ui.add(
+                            Label::new(RichText::new(&offer.publisher).color(color(theme.muted)))
+                                .truncate(),
+                        )
+                        .on_hover_text(&offer.publisher);
+                        let owned = self.session.is_some() && self.library.owns_listing(&offer.id);
+                        ui.label(
+                            RichText::new(if owned {
+                                "Saved in My Library"
+                            } else if self.session.is_none() {
+                                "Sign in to check your library"
                             } else {
+                                "Check ownership on Fab"
+                            })
+                            .color(color(if owned {
                                 theme.success
-                            }),
-                        );
-                        ui.painter().text(
-                            badge.center(),
-                            Align2::CENTER_CENTER,
-                            label,
-                            FontId::proportional(13.),
-                            if stale || expired {
-                                color(theme.text)
-                            } else if !theme.dark {
-                                Color32::WHITE
                             } else {
-                                Color32::BLACK
-                            },
+                                theme.muted
+                            })),
                         );
-                        Frame::new().inner_margin(10).show(ui, |ui| {
-                            ui.set_width(width - 22.);
-                            ui.add(
-                                Label::new(
-                                    RichText::new(&offer.title)
-                                        .strong()
-                                        .color(color(theme.text)),
-                                )
-                                .truncate(),
-                            )
-                            .on_hover_text(&offer.title);
-                            ui.add(
-                                Label::new(
-                                    RichText::new(&offer.publisher).color(color(theme.muted)),
-                                )
-                                .truncate(),
-                            )
-                            .on_hover_text(&offer.publisher);
-                            let owned =
-                                self.session.is_some() && self.library.owns_listing(&offer.id);
-                            ui.label(
-                                RichText::new(if owned {
-                                    "Saved in My Library"
-                                } else if self.session.is_none() {
-                                    "Sign in to check your library"
-                                } else {
-                                    "Check ownership on Fab"
-                                })
-                                .color(color(if owned {
-                                    theme.success
-                                } else {
-                                    theme.muted
-                                })),
-                            );
-                            if ui.add(primary_button("Open on Fab", theme)).clicked() {
-                                if let Err(error) = platform::open_external(&offer.url()) {
-                                    self.notify(error);
-                                }
+                        if ui.add(primary_button("Open on Fab", theme)).clicked() {
+                            if let Err(error) = platform::open_external(&offer.url()) {
+                                self.notify(error);
                             }
-                            if !self.prefs.hide_free_offer_countdown {
-                                ui.label(if stale && !expired {
-                                    "Availability needs checking".into()
-                                } else {
-                                    offer
-                                        .ends_at
-                                        .map(|end| fab_offers::countdown(end, now))
-                                        .unwrap_or_else(|| "See Fab for offer end time".into())
-                                });
-                            }
-                        });
+                        }
+                        if !self.prefs.hide_free_offer_countdown {
+                            ui.label(if stale && !expired {
+                                "Availability needs checking".into()
+                            } else {
+                                offer
+                                    .ends_at
+                                    .map(|end| fab_offers::countdown(end, now))
+                                    .unwrap_or_else(|| "See Fab for offer end time".into())
+                            });
+                        }
                     });
+                });
             });
         });
     }
